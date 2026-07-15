@@ -1,8 +1,15 @@
-cache/
-vendor
-bin
-webdata/
-examples/examples-api/map-outputs
-examples/examples-api/**/__pycache__/
-examples/examples-api/**/*.py[cod]
-gmaps-output
+# Build
+google-maps-scraper
+
+# Output
+*.csv
+
+# Local backups
+*.backup
+go.mod.backup
+
+# macOS
+.DS_Store
+
+# Local test queries
+queries.txt
