@@ -88,14 +88,15 @@ const reviewPublishedAtFutureSkew = 24 * time.Hour
 var earliestReviewPublishedAt = time.Date(2007, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 type Entry struct {
-	ID         string              `json:"input_id"`
-	Link       string              `json:"link"`
-	Cid        string              `json:"cid"`
-	Title      string              `json:"title"`
-	Categories []string            `json:"categories"`
-	Category   string              `json:"category"`
-	Address    string              `json:"address"`
-	OpenHours  map[string][]string `json:"open_hours"`
+	SearchQuery string              `json:"search_query"`
+	ID          string              `json:"input_id"`
+	Link        string              `json:"link"`
+	Cid         string              `json:"cid"`
+	Title       string              `json:"title"`
+	Categories  []string            `json:"categories"`
+	Category    string              `json:"category"`
+	Address     string              `json:"address"`
+	OpenHours   map[string][]string `json:"open_hours"`
 	// PopularTImes is a map with keys the days of the week
 	// and value is a map with key the hour and value the traffic in that time
 	PopularTimes     map[string]map[int]int `json:"popular_times"`
@@ -234,6 +235,7 @@ func (e *Entry) Validate() error {
 
 func (e *Entry) CsvHeaders() []string {
 	return []string{
+		"search_query",
 		"input_id",
 		"link",
 		"title",
@@ -275,6 +277,7 @@ func (e *Entry) CsvHeaders() []string {
 
 func (e *Entry) CsvRow() []string {
 	return []string{
+		e.SearchQuery,
 		e.ID,
 		e.Link,
 		e.Title,

@@ -22,6 +22,7 @@ type PlaceJob struct {
 	ExitMonitor             exiter.Exiter
 	ExtractExtraReviews     bool
 	WriterManagedCompletion bool
+	SearchQuery             string
 }
 
 func NewPlaceJob(parentID, langCode, u string, extractEmail, extraExtraReviews bool, opts ...PlaceJobOptions) *PlaceJob {
@@ -65,6 +66,11 @@ func WithPlaceJobWriterManagedCompletion() PlaceJobOptions {
 	}
 }
 
+func WithSearchQuery(q string) PlaceJobOptions {
+	return func(j *PlaceJob) {
+		j.SearchQuery = q
+	}
+}
 func (j *PlaceJob) ProcessOnFetchError() bool {
 	return true
 }
@@ -103,6 +109,7 @@ func (j *PlaceJob) Process(_ context.Context, resp *scrapemate.Response) (any, [
 	}
 
 	entry.ID = j.ParentID
+	entry.SearchQuery = j.SearchQuery
 
 	if entry.Link == "" {
 		entry.Link = j.GetURL()

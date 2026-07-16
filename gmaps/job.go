@@ -21,6 +21,7 @@ type GmapJobOptions func(*GmapJob)
 type GmapJob struct {
 	scrapemate.Job
 
+	Keyword      string
 	MaxDepth     int
 	LangCode     string
 	ExtractEmail bool
@@ -39,6 +40,8 @@ func NewGmapJob(
 	zoom int,
 	opts ...GmapJobOptions,
 ) *GmapJob {
+	originalQuery := query
+
 	var mapURL string
 
 	switch {
@@ -71,6 +74,7 @@ func NewGmapJob(
 			MaxRetries: maxRetries,
 			Priority:   prio,
 		},
+		Keyword:      originalQuery,
 		MaxDepth:     maxDepth,
 		LangCode:     langCode,
 		ExtractEmail: extractEmail,
@@ -152,6 +156,8 @@ func (j *GmapJob) Process(ctx context.Context, resp *scrapemate.Response) (any, 
 			jopts = append(jopts, WithPlaceJobWriterManagedCompletion())
 		}
 
+		jopts = append(jopts, WithSearchQuery(j.Keyword))
+
 		placeJob := NewPlaceJob(j.ID, j.LangCode, resp.URL, j.ExtractEmail, j.ExtractExtraReviews, jopts...)
 
 		next = append(next, placeJob)
@@ -167,6 +173,8 @@ func (j *GmapJob) Process(ctx context.Context, resp *scrapemate.Response) (any, 
 					jopts = append(jopts, WithPlaceJobWriterManagedCompletion())
 				}
 
+				jopts = append(jopts, WithSearchQuery(j.Keyword))
+
 				nextJob := NewPlaceJob(j.ID, j.LangCode, href, j.ExtractEmail, j.ExtractExtraReviews, jopts...)
 
 				if j.Deduper == nil || j.Deduper.AddIfNotExists(ctx, href) {
@@ -174,6 +182,7 @@ func (j *GmapJob) Process(ctx context.Context, resp *scrapemate.Response) (any, 
 				}
 			}
 		})
+
 	}
 
 	if j.ExitMonitor != nil {
