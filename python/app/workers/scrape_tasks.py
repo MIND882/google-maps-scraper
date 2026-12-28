@@ -26,7 +26,21 @@ def _get_or_create_job_metadata(
     workspace_id: uuid.UUID,
     keyword: str,
     celery_task_id: str | None,
+    job_metadata_id: uuid.UUID | None = None,
 ) -> ScrapeJobMetadata:
+    if job_metadata_id is not None:
+        existing = session.get(ScrapeJobMetadata, job_metadata_id)
+        if existing is None:
+            raise ValueError(f"ScrapeJobMetadata {job_metadata_id} not found")
+        if existing.workspace_id != workspace_id:
+            raise ValueError("ScrapeJobMetadata belongs to a different workspace")
+        existing.status = "running"
+        if celery_task_id and not existing.celery_task_id:
+            existing.celery_task_id = celery_task_id
+        session.commit()
+        session.refresh(existing)
+        return existing
+
     job = ScrapeJobMetadata(
         workspace_id=workspace_id,
         celery_task_id=celery_task_id,
@@ -45,14 +59,17 @@ def execute_scrape_job(
     *,
     session: Session,
     celery_task_id: str | None = None,
+    job_metadata_id: str | None = None,
 ) -> dict[str, Any]:
     """Run a scrape job and persist raw observations via P2 IngestionService."""
     workspace_id = uuid.UUID(spec.workspace_id)
+    meta_uuid = uuid.UUID(job_metadata_id) if job_metadata_id else None
     job_meta = _get_or_create_job_metadata(
         session,
         workspace_id=workspace_id,
         keyword=spec.keyword,
         celery_task_id=celery_task_id,
+        job_metadata_id=meta_uuid,
     )
 
     try:
@@ -73,6 +90,7 @@ def execute_scrape_job(
         )
 
         job_meta.status = "completed"
+        job_meta.result_count = batch.inserted + batch.duplicate
         session.commit()
 
         logger.info(
@@ -87,14 +105,16 @@ def execute_scrape_job(
             "job_metadata_id": str(job_meta.id),
             "workspace_id": str(workspace_id),
             "status": job_meta.status,
+            "result_count": job_meta.result_count,
             "inserted": batch.inserted,
             "duplicate": batch.duplicate,
             "failed": batch.failed,
         }
     except Exception as exc:
         session.rollback()
-        job_meta.status = "failed"
-        session.add(job_meta)
+        failed_job = session.get(ScrapeJobMetadata, job_meta.id) or job_meta
+        failed_job.status = "failed"
+        session.add(failed_job)
         session.commit()
         logger.error(
             "scrape_job_failed",
@@ -131,12 +151,21 @@ def _collect_entries(spec: ScrapeJobSpec) -> list[PlaceEntry]:
 
 
 @celery_app.task(bind=True, name="app.workers.scrape_tasks.run_scrape_job")
-def run_scrape_job(self: Any, spec_dict: dict[str, Any]) -> dict[str, Any]:
+def run_scrape_job(
+    self: Any,
+    spec_dict: dict[str, Any],
+    job_metadata_id: str | None = None,
+) -> dict[str, Any]:
     """Celery entrypoint for running a Google Maps scrape job."""
     spec = ScrapeJobSpec.model_validate(spec_dict)
     session = get_session_factory()()
     try:
         task_id = getattr(self.request, "id", None)
-        return execute_scrape_job(spec, session=session, celery_task_id=task_id)
+        return execute_scrape_job(
+            spec,
+            session=session,
+            celery_task_id=task_id,
+            job_metadata_id=job_metadata_id,
+        )
     finally:
         session.close()

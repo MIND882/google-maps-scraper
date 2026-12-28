@@ -49,6 +49,18 @@ def create_scrape_job(
     member = require_workspace_access(body.workspace_id, auth, db)
     require_role(member, "member")
 
+    job = ScrapeJobMetadata(
+        workspace_id=body.workspace_id,
+        api_key_id=auth.api_key_id,
+        celery_task_id=None,
+        keyword=body.keyword,
+        status="queued",
+        result_count=0,
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+
     spec = ScrapeJobSpec(
         workspace_id=str(body.workspace_id),
         keyword=body.keyword,
@@ -63,20 +75,13 @@ def create_scrape_job(
         grid_bbox=body.grid_bbox,
         grid_cell_km=body.grid_cell_km,
     )
-    async_result = run_scrape_job.delay(spec.model_dump())
+    async_result = run_scrape_job.delay(spec.model_dump(), job_metadata_id=str(job.id))
     task_id = str(async_result.id) if getattr(async_result, "id", None) else None
+    if task_id is not None:
+        job.celery_task_id = task_id
+        db.commit()
+        db.refresh(job)
 
-    job = ScrapeJobMetadata(
-        workspace_id=body.workspace_id,
-        api_key_id=auth.api_key_id,
-        celery_task_id=task_id,
-        keyword=body.keyword,
-        status="queued",
-        result_count=0,
-    )
-    db.add(job)
-    db.commit()
-    db.refresh(job)
     return ScrapeJobResponse(
         id=job.id,
         workspace_id=job.workspace_id,
