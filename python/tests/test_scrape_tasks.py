@@ -8,6 +8,7 @@ import pytest
 from app.ingestion.writer import BatchIngestionResult
 from app.models.job import ScrapeJobMetadata
 from app.scraping.schemas import PlaceEntry, ScrapeJobSpec
+from app.workers.pipeline import PipelineCounters
 from app.workers.scrape_tasks import execute_scrape_job
 
 
@@ -40,6 +41,10 @@ def test_execute_scrape_job_wires_scraper_to_p2_ingestion() -> None:
     with (
         patch("app.workers.scrape_tasks._collect_entries", return_value=[fake_entry]),
         patch("app.workers.scrape_tasks.IngestionService") as mock_ingestion_cls,
+        patch(
+            "app.workers.scrape_tasks.process_workspace_observations",
+            return_value=PipelineCounters(normalized=1, classified=1, scored=1),
+        ) as mock_pipeline,
     ):
         mock_ingestion_cls.return_value.ingest_batch.return_value = fake_batch
         result = execute_scrape_job(
@@ -53,6 +58,10 @@ def test_execute_scrape_job_wires_scraper_to_p2_ingestion() -> None:
     assert result["workspace_id"] == str(ws_id)
     assert result["status"] == "completed"
     assert result["result_count"] == 1
+    assert result["normalized"] == 1
+    assert result["classified"] == 1
+    assert result["scored"] == 1
+    assert mock_pipeline.called
     assert existing_job.status == "completed"
     assert existing_job.result_count == 1
     assert existing_job.celery_task_id == "celery-123"

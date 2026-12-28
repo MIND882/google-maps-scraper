@@ -16,6 +16,7 @@ from app.scraping.jobs.search_browser import discover_place_links
 from app.scraping.jobs.search_fast import run_fast_search
 from app.scraping.schemas import PlaceEntry, ScrapeJobSpec
 from app.workers.celery_app import celery_app
+from app.workers.pipeline import process_workspace_observations
 
 logger = get_logger("app.workers.scrape_tasks")
 
@@ -93,6 +94,13 @@ def execute_scrape_job(
         job_meta.result_count = batch.inserted + batch.duplicate
         session.commit()
 
+        # Connect P4 (normalization/dedup) -> P6 (classification) -> P7 (scoring).
+        pipeline_counters = process_workspace_observations(
+            session,
+            workspace_id=workspace_id,
+            limit=max(200, batch.inserted + batch.duplicate),
+        )
+
         logger.info(
             "scrape_job_completed",
             workspace_id=str(workspace_id),
@@ -100,6 +108,7 @@ def execute_scrape_job(
             inserted=batch.inserted,
             duplicate=batch.duplicate,
             failed=batch.failed,
+            **pipeline_counters.to_dict(),
         )
         return {
             "job_metadata_id": str(job_meta.id),
@@ -109,6 +118,7 @@ def execute_scrape_job(
             "inserted": batch.inserted,
             "duplicate": batch.duplicate,
             "failed": batch.failed,
+            **pipeline_counters.to_dict(),
         }
     except Exception as exc:
         session.rollback()
