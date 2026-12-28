@@ -89,10 +89,20 @@ def test_refresh_token_endpoint() -> None:
 
 def test_dashboard_html_routes_and_openapi() -> None:
     client = _make_client(MagicMock())
-    for path in ("/dashboard", "/leads", "/raw", "/scraping"):
+    for path in (
+        "/login",
+        "/register",
+        "/dashboard",
+        "/scraping",
+        "/jobs",
+        "/raw",
+        "/leads",
+        "/settings",
+        f"/businesses/{uuid.uuid4()}",
+    ):
         resp = client.get(path)
         assert resp.status_code == 200
-        assert "Lead Intelligence" in resp.text
+        assert "LeadPulse" in resp.text
 
     openapi = client.get("/openapi.json")
     assert openapi.status_code == 200
