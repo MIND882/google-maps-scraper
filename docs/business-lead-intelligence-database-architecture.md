@@ -83,7 +83,9 @@ Conventions: `id UUID PRIMARY KEY DEFAULT gen_random_uuid()` unless noted; `crea
 
 **`api_keys.workspace_id`** *(only change to an existing table)* — `UUID NULL REFERENCES workspaces(id)`. `NULL` = legacy/global key (pre-workspace behavior, backward compatible). New keys are workspace-scoped.
 
-**`scrape_job_metadata`** — sidecar for existing River jobs: `river_job_id BIGINT PRIMARY KEY` (logical reference, **no FK** to `river_job`), `workspace_id`, `api_key_id → api_keys(id) NULL`, `keyword`, `created_at`. Lets STEP 3 attribute every `scrape_results` row to a workspace without touching River tables.
+**`scrape_job_metadata`** — queue-agnostic sidecar supporting both the Python **Celery** backend and coexistence with existing Go **River** jobs:
+`id UUID PRIMARY KEY DEFAULT gen_random_uuid()`, `workspace_id`, `api_key_id → api_keys(id) NULL`, `celery_task_id TEXT NULL` (unique when not null), `river_job_id BIGINT NULL` (logical reference, **no FK** to `river_job`, unique when not null), `keyword`, `status`, `result_count`, `created_at`.
+Lets STEP 3 / P1+ attribute every scrape job and observation to a workspace without touching River tables and without requiring River in Python-only deployments.
 
 ### 4.2 Business Master
 
@@ -102,7 +104,8 @@ Unique `(workspace_id, identity_type, identity_value)` — one external key maps
 
 **`raw_observations`** — one row per scraped `gmaps.Entry`, forever.
 `id`, `workspace_id`, `business_id → businesses(id) NULL` (resolved async; `NULL` = unresolved), `scrape_job_id BIGINT NULL` (logical ref to `river_job.id`), `source` (`google_maps`), `source_job_id TEXT` (`Entry.ID` / `input_id`), `search_query`, `place_id`, `data_id`, `cid`, `link`, `raw_payload JSONB NOT NULL` (full sanitized `Entry` JSON), `payload_hash TEXT NOT NULL` (SHA-256 of canonical payload), `observed_at`, `ingested_at`, `ingestion_status` (`ingested|duplicate|failed`), `error_message NULL`.
-**Rule:** no `UPDATE`/`DELETE` of `raw_payload` in application code. Exact duplicates (same `payload_hash` in workspace) are recorded as `duplicate` without re-inserting the payload.
+**Rule:** no `UPDATE`/`DELETE` of `raw_payload` in application code (optional PostgreSQL `BEFORE UPDATE` trigger in P1 to hard-enforce immutability).
+**Duplicate payload handling:** `UNIQUE (workspace_id, payload_hash)` prevents storing identical raw payloads twice. On ingestion, use `INSERT ... ON CONFLICT (workspace_id, payload_hash) DO NOTHING`; when a conflict occurs, do **not** insert a second row with `ingestion_status='duplicate'` — instead increment the duplicate-sighting counter (`businesses.observation_count` / `last_seen_at` and job metrics) and emit a structured log/audit event so every repeat sighting is tracked without breaking the unique constraint.
 
 **`ingestion_errors`** — failed payloads for STEP 3 error handling: `id`, `workspace_id`, `scrape_job_id NULL`, `raw_payload JSONB`, `error_type`, `error_message`, `created_at`.
 
@@ -168,15 +171,21 @@ On first sight of a key: create `businesses` + `business_identities` rows. On re
 
 ---
 
-## 7. Data retention & deletion strategy
+## 7. Data retention, deletion & legal erasure strategy
 
 | Data | Default | Deletion |
 |---|---|---|
-| `raw_observations` | Retain indefinitely | Per-workspace policy; purge job only, with audit log |
-| `businesses` | Soft delete (`deleted_at`) | Hard delete only via workspace erasure |
+| `raw_observations` | Retain indefinitely (`retain_days = NULL`) | Per-workspace `data_retention_policies`; purge/archive runs only via background job with audit log |
+| `businesses` | Soft delete (`deleted_at`) | Hard delete only via workspace erasure or approved legal deletion request |
 | Enrichment / verification / scores | Retain (history) | Same as businesses |
-| `scrape_results` (legacy) | Unchanged behavior | Unchanged (job delete still removes its row) |
+| `scrape_results` (legacy Go SaaS) | Unchanged behavior | Unchanged (job delete still removes its row) |
 | Workspace erasure | — | `DELETE workspace` cascades all tenant data; River jobs untouched |
+
+### Legal erasure & anonymization workflow
+When a legally required deletion or data-subject erasure request is received:
+1. **Per-business erasure:** inside a single transaction scoped to `workspace_id`, either hard-delete the business (cascading `business_identities`, `business_field_values`, `enrichment_records`, `verification_events`, `lead_scores`, `lead_score_history`) or **anonymize** personal/contact fields in place (`email`, `phone`, `owner_name`, and targeted keys in `raw_observations.raw_payload`) while preserving non-PII aggregate metrics and audit records.
+2. **Per-workspace erasure:** soft-delete immediately (`workspaces.status='deleted'`, `deleted_at=now()`) to block access, then execute cascading deletion via a background job after the configured grace period.
+3. **Audit trail:** record every retention purge and legal erasure event (who, when, scope, row counts, reason — without retaining the erased PII).
 
 ---
 
@@ -211,13 +220,31 @@ All migrations follow the existing convention: `migrations/YYYYMMDDHHMMSS_<slug>
 
 ---
 
-## 10. Decisions needed for approval
+## 10. Approved Final Decisions
 
-1. **Tenant root:** new `workspaces` table (recommended) vs. reusing `users` as tenants.
-2. **Naming:** plain names (`businesses`, `raw_observations`, …) vs. prefixed (`bi_businesses`, …). Proposed: plain.
-3. **IDs:** `UUID` for new tables (recommended; matches `PlaceJob` UUID style) vs. `BIGSERIAL`.
-4. **RLS:** app-level enforcement only for now (recommended), Postgres Row-Level Security in a later hardening pass.
-5. **Default retention:** raw observations indefinite (recommended) vs. time-boxed from day one.
+1. **Tenant root:** `workspaces` table (approved).
+2. **Table naming:** plain names without prefixes (`businesses`, `raw_observations`, …) (approved).
+3. **Primary keys:** `UUID` (`gen_random_uuid()`) for all new tables (approved).
+4. **Initial tenant isolation:** application-level `workspace_id` enforcement on every query/mutation and Celery task payload (approved).
+5. **PostgreSQL RLS:** deferred as a future hardening pass (approved).
+6. **Raw data retention:** indefinite by default (`retain_days = NULL`), with configurable `data_retention_policies` and legally required deletion/anonymization workflows (approved).
+
+---
+
+## 11. SQLAlchemy 2.0 & Alembic Compatibility
+
+All proposed PostgreSQL types, constraints, and indexes map directly to **SQLAlchemy 2.0** (synchronous `psycopg` driver for workers/API foundation) and **Alembic**:
+
+| PostgreSQL Feature | SQLAlchemy 2.0 / Alembic Mapping | Notes |
+|---|---|---|
+| `UUID PRIMARY KEY DEFAULT gen_random_uuid()` | `Mapped[uuid.UUID]`, `postgresql.UUID(as_uuid=True)`, `server_default=text("gen_random_uuid()")` | Native on PostgreSQL 18 |
+| `TIMESTAMPTZ NOT NULL DEFAULT now()` | `Mapped[datetime]`, `DateTime(timezone=True)`, `server_default=func.now()` | Store and return UTC-aware datetimes |
+| `JSONB` | `postgresql.JSONB` | Use sparingly with GIN; prefer extracted indexed columns |
+| `TEXT[]` | `postgresql.ARRAY(Text)` | Used for `businesses.categories` |
+| Partial unique indexes (`WHERE is_current`) | `Index(..., unique=True, postgresql_where=text("is_current = true"))` | Review Alembic autogenerate diffs manually |
+| Expression unique index (`COALESCE(workspace_id, ...)`) | `Index("uq_profiles", text("COALESCE(workspace_id, '00000000-0000-0000-0000-000000000000'::uuid)"), "slug", "version", unique=True)` | Review Alembic autogenerate diffs manually |
+| `CHECK` constraints | `CheckConstraint(..., name="ck_...")` | Explicit names simplify downgrades |
+| Immutability trigger on `raw_observations.raw_payload` | Optional `op.execute(...)` in Alembic migration (P1) | Blocks accidental `UPDATE` of raw evidence |
 
 ---
 
@@ -251,12 +278,18 @@ ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS workspace_id UUID REFERENCES works
 CREATE INDEX idx_api_keys_workspace ON api_keys(workspace_id) WHERE workspace_id IS NOT NULL;
 
 CREATE TABLE scrape_job_metadata (
-    river_job_id BIGINT PRIMARY KEY,
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     api_key_id INTEGER REFERENCES api_keys(id) ON DELETE SET NULL,
+    celery_task_id TEXT,
+    river_job_id BIGINT,
     keyword TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'queued',
+    result_count INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE UNIQUE INDEX uq_scrape_job_metadata_celery ON scrape_job_metadata(celery_task_id) WHERE celery_task_id IS NOT NULL;
+CREATE UNIQUE INDEX uq_scrape_job_metadata_river  ON scrape_job_metadata(river_job_id)   WHERE river_job_id IS NOT NULL;
 CREATE INDEX idx_scrape_job_metadata_workspace ON scrape_job_metadata(workspace_id, created_at DESC);
 
 CREATE TABLE businesses (
