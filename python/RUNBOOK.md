@@ -16,6 +16,31 @@ Health checks:
 - `GET http://localhost:8000/docs` (OpenAPI documentation)
 - Dashboard views: `/dashboard`, `/leads`, `/raw`, `/scraping`
 
+## 1b. Seed Default Industry Profiles & Scoring Rules (P11)
+
+Global (`workspace_id = NULL`) active `IndustryProfile` rows with explainable
+classification rules (Google Maps category → profile) and transparent 0–100
+scoring-factor weights are provisioned by an **idempotent seed command**. Run it
+once after the initial migration (and again any time you change the defaults). It
+is safe to execute repeatedly — existing profiles are updated in place, never
+duplicated, and existing raw observations / business records are preserved.
+
+```bash
+# inside the api container (console script registered by pyproject.toml)
+docker compose exec api leadpulse-seed
+
+# equivalent, no install step required
+docker compose exec api python -m app.seeding.seed_profiles
+```
+
+The command:
+1. Seeds/refreshes all default profiles and their rules.
+2. Reprocesses existing businesses that lack an industry assignment and generates
+   their current lead scores (workspace-scoped, per-business failure isolation).
+
+If you already have raw businesses but the Qualified Leads view is empty, run the
+seed command above to classify them and populate scores.
+
 ## 2. Running Celery Workers
 
 ```bash

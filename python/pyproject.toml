@@ -35,6 +35,9 @@ dev = [
     "mypy>=1.11,<2.0",
 ]
 
+[project.scripts]
+leadpulse-seed = "app.seeding.seed_profiles:main"
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["app*"]
