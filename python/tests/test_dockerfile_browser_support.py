@@ -13,6 +13,13 @@ PYPROJECT = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
 COMPOSE = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
 
 
+def _first_line_index(lines: list[str], needle: str) -> int | None:
+    for index, line in enumerate(lines):
+        if needle in line:
+            return index
+    return None
+
+
 def test_image_installs_the_scraping_extra() -> None:
     assert 'pip install ".[scraping]"' in DOCKERFILE
     assert "\npip install .\n" not in DOCKERFILE  # the old, browser-less install
@@ -45,6 +52,38 @@ def test_scripts_ship_with_the_image() -> None:
     assert "COPY scripts ./scripts" in DOCKERFILE
     for name in ("browser_selfcheck.py", "scrape_mode_smoke.py", "docker_scrape_smoke.sh"):
         assert (ROOT / "scripts" / name).exists(), f"missing scripts/{name}"
+
+
+def test_libatomic_is_installed_before_any_playwright_command() -> None:
+    """The Mac Docker build failed here: the bundled Node driver NEEDs libatomic.so.1,
+    which python:3.12-slim does not ship, and --with-deps cannot self-heal it because it
+    execs that very driver to compute its apt package list."""
+    lines = DOCKERFILE.splitlines()
+    apt = _first_line_index(lines, "libatomic1")
+    assert apt is not None, "Dockerfile must apt-get install libatomic1"
+    for needle in ("playwright install", "browser_selfcheck.py", "playwright_preflight.py"):
+        seen = _first_line_index(lines, needle)
+        assert seen is not None, f"Dockerfile missing {needle}"
+        assert apt < seen, f"libatomic1 must be installed before: {needle}"
+
+
+def test_driver_needs_are_covered_and_apt_is_run_correctly() -> None:
+    assert "libstdc++6" in DOCKERFILE          # also a driver NEEDED entry
+    assert "DEBIAN_FRONTEND=noninteractive" in DOCKERFILE
+    assert "--no-install-recommends" in DOCKERFILE
+    assert "rm -rf /var/lib/apt/lists/*" in DOCKERFILE
+    # The browser layer needs apt lists refreshed in-layer (lists were removed earlier).
+    install = DOCKERFILE.split("playwright install")[0].splitlines()
+    assert any("apt-get update" in line for line in install[-4:])
+
+
+def test_driver_preflight_runs_during_the_build() -> None:
+    assert "playwright_preflight.py" in DOCKERFILE
+    assert (ROOT / "scripts" / "playwright_preflight.py").exists()
+
+
+def test_browser_selfcheck_is_still_gated_at_build_time() -> None:
+    assert "RUN python ./scripts/browser_selfcheck.py" in DOCKERFILE
 
 
 def test_docker_compose_remains_untouched_by_browser_support() -> None:

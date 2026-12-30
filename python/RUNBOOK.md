@@ -58,15 +58,32 @@ python -m playwright install --with-deps chromium
 Both advertised modes are supported by the API image: **Fast Mode (HTTPX)** needs no
 browser, **Browser Mode (Playwright)** needs Chromium plus its system libraries.
 
-The `Dockerfile` provisions Browser Mode in three steps, and the build itself fails if
-any of them is wrong:
+The `Dockerfile` provisions Browser Mode in four ordered steps, and the build itself
+fails if any of them is wrong:
 
 ```dockerfile
-ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright   # shared by build and runtime
+RUN apt-get install -y --no-install-recommends libatomic1 libstdc++6  # BEFORE any playwright CLI
 RUN pip install ".[scraping]"                 # installs the pinned Playwright package
+RUN python ./scripts/playwright_preflight.py  # driver can start? (fails early if not)
 RUN python -m playwright install --with-deps chromium   # matching browser + OS libs
 RUN python ./scripts/browser_selfcheck.py     # real launch + render, or build fails
 ```
+
+**Why `libatomic1` must be installed first.** `playwright install --with-deps` is not
+Python code — it execs Playwright's bundled native driver (`playwright/driver/node`),
+which declares `NEEDED libatomic.so.1`. Debian's `python:*-slim` images do not ship
+libatomic, so on a slim base the driver cannot start and the build dies with:
+
+```
+playwright/driver/node: error while loading shared libraries: libatomic.so.1
+```
+
+This is self-blocking: `--with-deps` needs the driver working in order to learn which
+apt packages to install, so it can never repair the library the driver itself requires.
+Install it with plain `apt-get` **before** the first Playwright command — which is what
+the first `RUN` above does. `scripts/playwright_preflight.py` asserts this invariant at
+build time (exit 4 names the missing library and the exact apt package), so a future
+base-image change fails with a clear message instead of a loader error.
 
 Version compatibility is guaranteed by construction: Playwright downloads the exact
 Chromium revision its own version expects (`playwright==1.66.1` → Chromium r1260 /
@@ -96,10 +113,14 @@ cd python && ./scripts/docker_scrape_smoke.sh
 SKIP_BUILD=1 ./scripts/docker_scrape_smoke.sh
 
 # Inside a running stack
+docker compose exec api python scripts/playwright_preflight.py  # driver libs OK?
 docker compose exec api python scripts/browser_selfcheck.py     # launch + render, no network
 docker compose exec api python scripts/scrape_mode_smoke.py     # Fast + Browser, live Google
 ```
 
+`playwright_preflight.py` exits non-zero unless the bundled Node driver actually starts
+(it runs `driver/node --version` and probes every `NEEDED` library), so it catches the
+`libatomic.so.1` bootstrap failure before `--with-deps` can hit it.
 `browser_selfcheck.py` exits non-zero unless Chromium actually starts **and** renders a
 page (`set_content` + title + locator + `page.evaluate`), so it cannot pass on imports
 alone. `scrape_mode_smoke.py` distinguishes `OK / EMPTY / BLOCKED / FAIL` and only
@@ -110,6 +131,7 @@ reports `BLOCKED`, not a false failure.
 
 | Error cause (shown in the message) | Symptom | Fix |
 |---|---|---|
+| `node_driver_unusable` | `playwright/driver/node: error while loading shared libraries: libatomic.so.1` during `docker build` | Install the bootstrap library **before** any Playwright command: `apt-get install -y --no-install-recommends libatomic1 libstdc++6` (the image does this; `--with-deps` cannot self-heal it). Verify with `python scripts/playwright_preflight.py` |
 | `playwright_not_installed` | `No module named 'playwright'` | Image was built without the extra: rebuild with `docker compose build --no-cache api`; locally `pip install ".[scraping]"` |
 | `browser_not_installed` | `Executable doesn't exist at /ms-playwright/chromium-<rev>/…` | `docker compose exec api python -m playwright install --with-deps chromium`, or rebuild. A `PLAYWRIGHT_BROWSERS_PATH` mismatch between build and runtime causes this too |
 | `missing_os_libraries` | `error while loading shared libraries: libnss3.so` | Rebuild (the image uses `--with-deps`); on a host: `python -m playwright install-deps chromium` |

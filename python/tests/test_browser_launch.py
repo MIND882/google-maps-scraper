@@ -99,6 +99,11 @@ def test_dev_shm_flag_can_be_disabled(cfg: Any) -> None:
             "error while loading shared libraries: libnss3.so: cannot open shared object file",
             "missing_os_libraries",
         ),
+        (
+            "playwright/driver/node: error while loading shared libraries: libatomic.so.1: "
+            "cannot open shared object file",
+            "node_driver_unusable",
+        ),
         ("Running as root without --no-sandbox is not supported", "sandbox_denied"),
         ("Target page, context or browser has been closed", "browser_crashed"),
         ("page.goto: Timeout 30000ms exceeded", "launch_timeout"),
@@ -113,6 +118,12 @@ def test_classification_hints_are_actionable() -> None:
     assert "pip install" in bw.classify_launch_error("No module named 'playwright'")[1]
     assert "playwright install" in bw.classify_launch_error("Executable doesn't exist")[1]
     assert "shm-size" in bw.classify_launch_error("browser crashed with SIGBUS")[1]
+    # The libatomic bootstrap failure must name the exact apt package.
+    cause, hint = bw.classify_launch_error(
+        "playwright/driver/node: error while loading shared libraries: libatomic.so.1"
+    )
+    assert cause == "node_driver_unusable"
+    assert "libatomic1" in hint and "BEFORE" in hint
 
 
 def test_missing_package_error_carries_cause() -> None:

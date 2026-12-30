@@ -9,11 +9,13 @@
 # containers so your local compose stack and PostgreSQL volume are untouched.
 #
 # Checks, in order:
-#   1. the image is buildable and the build-time browser self-check passes
-#   2. Chromium launches AND renders as root with Docker's default 64 MB /dev/shm
-#      (this is precisely the configuration that used to fail)
-#   3. Fast Mode (HTTPX) works and does not depend on Playwright at all
-#   4. Browser Mode (Playwright) works for search + place pages when egress exists
+#   1. the image builds (which itself requires the driver preflight, the browser
+#      download and the launch self-check to have succeeded)
+#   2. Playwright's Node driver starts inside the container (libatomic et al present)
+#   3. Chromium launches AND renders as root with Docker's default 64 MB /dev/shm
+#      (precisely the configuration that used to fail)
+#   4. Fast Mode (HTTPX) works and does not depend on Playwright at all
+#   5. Browser Mode (Playwright) works for search + place pages when egress exists
 set -euo pipefail
 
 IMAGE="${IMAGE:-leadpulse-api:smoke}"
@@ -24,24 +26,28 @@ cd "$(dirname "$0")/.."
 fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
 step() { echo; echo "=== $* ==="; }
 
+step "1/5 build image $IMAGE"
 if [[ "$SKIP_BUILD" != "1" ]]; then
-  step "1/4 build image $IMAGE"
-  docker build -t "$IMAGE" . || fail "image build failed (includes browser self-check)"
+  docker build -t "$IMAGE" . || fail "image build failed (build runs playwright preflight + browser self-check)"
 else
-  step "1/4 reusing existing image $IMAGE"
   docker image inspect "$IMAGE" >/dev/null 2>&1 || fail "image $IMAGE not found; drop SKIP_BUILD"
+  echo "reusing existing image"
 fi
 
-step "2/4 Chromium launch + render (root, default 64MB shm)"
+step "2/5 Playwright Node driver can start (bootstrap libraries)"
+docker run --rm "$IMAGE" python scripts/playwright_preflight.py \
+  || fail "playwright driver cannot start; the image is missing libatomic1/libstdc++6"
+
+step "3/5 Chromium launch + render (root, default 64MB /dev/shm)"
 # No --shm-size flag on purpose: prove the container-safe launch args are enough.
 docker run --rm --memory=1g "$IMAGE" python scripts/browser_selfcheck.py \
   || fail "chromium did not launch/render inside the container"
 
-step "2b/4 confirm same check passes with a larger /dev/shm"
+step "3b/5 same check with a larger /dev/shm"
 docker run --rm --shm-size=1g "$IMAGE" python scripts/browser_selfcheck.py \
   || fail "chromium failed even with --shm-size=1g"
 
-step "3/4 Fast Mode independence from Playwright"
+step "4/5 Fast Mode independence from Playwright"
 docker run --rm -e PYTHONPATH=/app "$IMAGE" python - <<'PY' || fail "fast mode regressed"
 import sys
 from importlib.abc import MetaPathFinder
@@ -55,17 +61,17 @@ class BlockPlaywright(MetaPathFinder):
 
 sys.meta_path.insert(0, BlockPlaywright())
 
-from app.scraping.jobs.search_fast import run_fast_search          # noqa: E402
-from app.scraping.jobs.email_extractor import fetch_website_emails  # noqa: E402
-from app.scraping.schemas import ScrapeJobSpec                      # noqa: E402
-from app.workers.scrape_tasks import execute_scrape_job            # noqa: E402
+from app.scraping.jobs.search_fast import run_fast_search          # noqa: E402,F401
+from app.scraping.jobs.email_extractor import fetch_website_emails  # noqa: E402,F401
+from app.scraping.schemas import ScrapeJobSpec                      # noqa: E402,F401
+from app.workers.scrape_tasks import execute_scrape_job            # noqa: E402,F401
 
 spec = ScrapeJobSpec(workspace_id="0" * 32, keyword="dentist", fast_mode=True)
-assert spec.fast_mode and run_fast_search is not None
+assert spec.fast_mode
 print("FAST MODE OK: imports and entry points resolve without playwright")
 PY
 
-step "4/4 live scrape modes (fast + browser)"
+step "5/5 live scrape modes (fast + browser)"
 docker run --rm --shm-size=1g "$IMAGE" python scripts/scrape_mode_smoke.py --keyword "$KEYWORD" \
   || fail "scrape mode smoke failed"
 

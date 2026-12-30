@@ -96,6 +96,15 @@ def classify_launch_error(message: str) -> tuple[str, str]:
             "python -m playwright install --with-deps chromium "
             "(or: docker compose build --no-cache api)",
         )
+    if "driver/node" in text or "playwright/driver" in text:
+        if "libatomic" in text or "error while loading shared libraries" in text:
+            return (
+                "node_driver_unusable",
+                "the bundled Playwright Node driver cannot start; install its libraries "
+                "with apt BEFORE any playwright command: "
+                "`apt-get install -y --no-install-recommends libatomic1 libstdc++6` "
+                "(the image does this; `--with-deps` cannot self-heal it)",
+            )
     if "error while loading shared libraries" in text:
         missing = message.strip().splitlines()[-1] if message.strip() else message
         return (
