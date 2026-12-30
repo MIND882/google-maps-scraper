@@ -80,6 +80,69 @@ def browser_executable_path() -> str | None:
     return path or None
 
 
+# Mirrors the UA that Fast Mode (search_fast.run_fast_search) already sends. Playwright's
+# headless shell otherwise announces "HeadlessChrome" and sends no Accept-Language at all,
+# which changes what Google renders (consent interstitials and stripped result lists are
+# both far more likely) — the browser path was requesting a different page than fast mode.
+DEFAULT_BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+)
+
+_LOCALES = {
+    "en": "en-US",
+    "de": "de-DE",
+    "fr": "fr-FR",
+    "es": "es-ES",
+    "it": "it-IT",
+    "pt": "pt-BR",
+    "nl": "nl-NL",
+    "pl": "pl-PL",
+    "tr": "tr-TR",
+    "id": "id-ID",
+    "hi": "en-IN",
+    "ja": "ja-JP",
+    "ko": "ko-KR",
+    "zh": "zh-CN",
+}
+
+
+def browser_locale(lang: str) -> str:
+    base = (lang or "en").split("-")[0].lower()
+    return _LOCALES.get(base, f"{base}-{base.upper()}")
+
+
+def browser_user_agent() -> str | None:
+    """UA to present, or None to keep Playwright's default (BROWSER_USER_AGENT='')."""
+    settings = get_settings()
+    configured = settings.browser_user_agent
+    if configured is None:
+        return DEFAULT_BROWSER_USER_AGENT
+    return configured or None
+
+
+def new_browser_context(browser, *, lang: str = "en"):  # noqa: ANN001, ANN201 - Playwright Browser
+    """Create a browser context that requests the same page variant fast mode requests.
+
+    A context (rather than ``browser.new_page()``) is what carries locale, Accept-Language,
+    UA and the consent cookie, and it is also the only place storage_state can be set.
+    """
+    settings = get_settings()
+    kwargs: dict[str, Any] = {
+        "locale": browser_locale(lang),
+        "timezone_id": settings.browser_timezone_id or "UTC",
+        "extra_http_headers": {"Accept-Language": f"{lang},en;q=0.9"},
+        "viewport": {"width": 1440, "height": 900},
+    }
+    user_agent = browser_user_agent()
+    if user_agent:
+        kwargs["user_agent"] = user_agent
+    consent = settings.consent_cookie_dict()
+    if consent:
+        kwargs["storage_state"] = {"cookies": [consent], "origins": []}
+    return browser.new_context(**kwargs)
+
+
 def classify_launch_error(message: str) -> tuple[str, str]:
     """Map a raw Playwright failure onto (cause, fix) guidance."""
     text = (message or "").lower()

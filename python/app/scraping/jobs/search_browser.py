@@ -1,12 +1,76 @@
 """Playwright browser-based Google Maps search (mirrors Go gmaps/job.go).
 
 Playwright is an optional runtime dependency (``pip install ".[scraping]"``).
+
+Why this module grew beyond "goto + query anchors": the Go reference in this repository
+(`gmaps/job.go`) handles the consent interstitial (`clickRejectCookiesIfRequired`), sends a
+normal desktop UA with Accept-Language, and waits/retries for content, while this port did
+`goto(wait_until="domcontentloaded")` and queried the DOM on the next line. Google Maps is
+a client-rendered SPA, so the result feed does not exist at DOMContentLoaded — an empty
+list was the guaranteed outcome of the race, regardless of whether the selectors were
+correct. The selectors themselves are byte-identical to the Go reference and are left
+untouched; only navigation, waits and request headers changed.
 """
 
+from dataclasses import dataclass, field
+from typing import Any
 from urllib.parse import quote_plus
 
-from app.scraping.browser import launch_chromium, missing_package_error
+from app.scraping.browser import (
+    BrowserUnavailableError,
+    launch_chromium,
+    missing_package_error,
+    new_browser_context,
+)
+from app.scraping.diagnostics import PageState, summarize_html
+from app.scraping.diagnostics import classify_page as classify_html
 from app.scraping.schemas import ScrapeJobSpec
+
+# Kept identical to gmaps/job.go:165 (`div[role=feed] div[jsaction]>a`).
+PLACE_LINK_SELECTOR = "div[role=feed] div[jsaction] > a"
+FEED_SELECTOR = "div[role=feed]"
+PLACE_URL_MARKER = "/maps/place/"
+
+# Ported from gmaps/job.go clickRejectCookiesIfRequired.
+REJECT_CONSENT_JS = """
+() => {
+  const form = document.querySelector('form[action*="consent.google"]');
+  if (form) {
+    const btn = form.querySelector('button, input[type="submit"]');
+    if (btn) { btn.click(); return true; }
+  }
+  const buttons = document.querySelectorAll('button, input[type="submit"]');
+  for (const btn of buttons) {
+    const text = (btn.textContent || btn.value || '').toLowerCase();
+    if (text.includes('reject') || text.includes('decline') || text.includes('ablehnen')
+        || text.includes('nur notwendige') || text.includes('accept all')
+        || text.includes('alle akzeptieren')) {
+      btn.click();
+      return true;
+    }
+  }
+  return false;
+}
+"""
+
+
+@dataclass
+class SearchOutcome:
+    """Discovery result plus the evidence needed to explain an empty list."""
+
+    links: list[str] = field(default_factory=list)
+    state: PageState | None = None
+    summary: dict[str, int] = field(default_factory=dict)
+    final_url: str = ""
+    title: str = ""
+    consent_clicked: bool = False
+    scrolled_passes: int = 0
+
+    @property
+    def explanation(self) -> str:
+        if self.state is None:
+            return "no page state captured"
+        return f"{self.state.kind}: {self.state.evidence}"
 
 
 def build_maps_search_url(
@@ -27,14 +91,37 @@ def build_maps_search_url(
     return f"https://www.google.com/maps/search/{encoded}?hl={spec.lang}"
 
 
-def discover_place_links(
+def _wait_for_feed(page: Any, timeout_ms: int) -> bool:
+    """Wait for the SPA to render the result feed (Playwright Page)."""
+    try:
+        page.wait_for_selector(FEED_SELECTOR, timeout=timeout_ms, state="attached")
+        return True
+    except Exception:  # noqa: BLE001 - Playwright raises TimeoutError
+        return False
+
+
+def _collect_links(page: Any, seen: set[str], links: list[str]) -> int:
+    """Collect not-yet-seen place links from the current DOM (Playwright Page)."""
+    anchors = page.locator(PLACE_LINK_SELECTOR)
+    added = 0
+    for idx in range(anchors.count()):
+        href = anchors.nth(idx).get_attribute("href")
+        if href and PLACE_URL_MARKER in href and href not in seen:
+            seen.add(href)
+            links.append(href)
+            added += 1
+    return added
+
+
+def discover_place_links_detailed(
     spec: ScrapeJobSpec,
     *,
     lat: float | None = None,
     lon: float | None = None,
     headless: bool = True,
-) -> list[str]:
-    """Open Google Maps search in Chromium, scroll up to max_depth, and collect place URLs."""
+    feed_timeout_ms: int = 20_000,
+) -> SearchOutcome:
+    """Scrape place links and return the page-state evidence alongside them."""
     try:
         from playwright.sync_api import sync_playwright
     except ImportError as exc:
@@ -43,27 +130,72 @@ def discover_place_links(
     url = build_maps_search_url(spec, lat=lat, lon=lon)
     seen: set[str] = set()
     links: list[str] = []
+    outcome = SearchOutcome(final_url=url)
 
     with sync_playwright() as p:
         browser = launch_chromium(p.chromium, headless=headless)
+        context = new_browser_context(browser, lang=spec.lang)
         try:
-            page = browser.new_page()
+            page = context.new_page()
             page.goto(url, wait_until="domcontentloaded", timeout=spec.timeout_seconds * 1000)
 
-            for _ in range(spec.max_depth):
-                anchors = page.locator("div[role=feed] div[jsaction] > a")
-                count = anchors.count()
-                for idx in range(count):
-                    href = anchors.nth(idx).get_attribute("href")
-                    if href and "/maps/place/" in href and href not in seen:
-                        seen.add(href)
-                        links.append(href)
-                feed = page.locator("div[role=feed]")
-                if feed.count() == 0:
+            if not _wait_for_feed(page, feed_timeout_ms):
+                html = page.content()
+                state = classify_html(page.url, page.title(), html)
+                if state.kind == "consent":
+                    # Go does this too: dismiss the interstitial, then wait again.
+                    outcome.consent_clicked = bool(page.evaluate(REJECT_CONSENT_JS))
+                    try:
+                        page.wait_for_load_state("domcontentloaded", timeout=15_000)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    _wait_for_feed(page, feed_timeout_ms)
+                elif state.kind == "blocked":
+                    raise BrowserUnavailableError(
+                        f"Google blocked the search request: {state.evidence}",
+                        cause="blocked_by_google",
+                        hint="lower concurrency, back off, or route through a proxy",
+                    )
+                outcome.state = classify_html(page.url, page.title(), page.content())
+
+            # Scroll the feed, stopping when a pass yields nothing new.
+            previous_total = -1
+            for _pass in range(max(1, spec.max_depth)):
+                added = _collect_links(page, seen, links)
+                outcome.scrolled_passes += 1
+                if len(links) == previous_total and added == 0:
                     break
-                feed.evaluate("el => el.scrollBy(0, el.scrollHeight)")
+                previous_total = len(links)
+                if page.locator(FEED_SELECTOR).count() == 0:
+                    break
+                feed = page.locator(FEED_SELECTOR)
+                try:
+                    feed.evaluate("el => el.scrollBy(0, el.scrollHeight)")
+                except Exception:  # noqa: BLE001
+                    break
                 page.wait_for_timeout(1200)
+
+            _collect_links(page, seen, links)
+            html = page.content()
+            outcome.links = links
+            outcome.title = page.title()
+            outcome.final_url = page.url
+            outcome.summary = summarize_html(html)
+            if outcome.state is None:
+                outcome.state = classify_html(outcome.final_url, outcome.title, html)
         finally:
+            context.close()
             browser.close()
 
-    return links
+    return outcome
+
+
+def discover_place_links(
+    spec: ScrapeJobSpec,
+    *,
+    lat: float | None = None,
+    lon: float | None = None,
+    headless: bool = True,
+) -> list[str]:
+    """Open Google Maps search in Chromium, scroll up to max_depth, and collect place URLs."""
+    return discover_place_links_detailed(spec, lat=lat, lon=lon, headless=headless).links

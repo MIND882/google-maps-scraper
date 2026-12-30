@@ -54,14 +54,14 @@ def check_fast_mode(keyword: str, egress: bool) -> tuple[str, str]:
 
 
 def check_browser_mode(keyword: str, egress: bool) -> tuple[str, str]:
-    from app.scraping.jobs.search_browser import discover_place_links
+    from app.scraping.jobs.search_browser import discover_place_links_detailed
     from app.scraping.schemas import ScrapeJobSpec
 
     spec = ScrapeJobSpec(
         workspace_id="0" * 32, keyword=keyword, fast_mode=False, max_depth=1, timeout_seconds=60
     )
     try:
-        links = discover_place_links(spec)
+        outcome = discover_place_links_detailed(spec)
     except Exception as exc:  # noqa: BLE001
         text = str(exc)
         if not egress and ("net::" in text or "Timeout" in text or "ERR_" in text):
@@ -70,14 +70,16 @@ def check_browser_mode(keyword: str, egress: bool) -> tuple[str, str]:
         if "net::" in text or "Timeout" in text:
             return BLOCKED, f"launched but navigation failed: {text.splitlines()[0][:120]}"
         return FAIL, f"{type(exc).__name__}: {text.splitlines()[0][:200]}"
-    if not links:
-        return (EMPTY if egress else BLOCKED), "chromium launched, zero place links found"
-    return OK, f"chromium launched, {len(links)} place links discovered"
+    if not outcome.links:
+        # EMPTY now carries the reason: consent / blocked / app_shell / unknown.
+        detail = outcome.explanation if outcome.state else "no page state captured"
+        return (EMPTY if egress else BLOCKED), f"chromium launched, 0 links — {detail[:160]}"
+    return OK, f"chromium launched, {len(outcome.links)} place links discovered"
 
 
 def check_place_extraction(egress: bool) -> tuple[str, str]:
     """Exercise the second browser path (place page + APP_INITIALIZATION_STATE)."""
-    from app.scraping.jobs.place_browser import extract_place_from_page
+    from app.scraping.jobs.place_browser import BrowserPageUnavailableError, extract_place_from_page
 
     if not egress:
         return BLOCKED, "skipped without egress"
@@ -87,10 +89,13 @@ def check_place_extraction(egress: bool) -> tuple[str, str]:
     )
     try:
         entry = extract_place_from_page(url, search_query="cafe mumbai", timeout_seconds=60)
+    except BrowserPageUnavailableError as exc:
+        # Not a parser problem: Google answered with consent or a block page.
+        return EMPTY, f"{exc.kind} page instead of a place: {str(exc)[:140]}"
     except Exception as exc:  # noqa: BLE001
         return FAIL, f"{type(exc).__name__}: {str(exc).splitlines()[0][:200]}"
     if entry is None:
-        return EMPTY, "page fetched but no APP_INITIALIZATION_STATE found (Google layout change)"
+        return EMPTY, "content page had no parseable place payload (run browser_diagnostics.py)"
     return OK, f"extracted {entry.title!r}"
 
 

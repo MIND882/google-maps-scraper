@@ -161,24 +161,72 @@ class FakePage:
         self._hrefs = hrefs
         self.goto_calls: list[dict[str, Any]] = []
         self.evaluated: list[str] = []
+        self.url = "https://www.google.com/maps/search/dentist"
+        self.reloads = 0
 
     def goto(self, url: str, **kwargs: Any) -> None:
         self.goto_calls.append({"url": url, **kwargs})
 
-    def locator(self, selector: str) -> FakeLocator:
-        if selector.endswith("> a"):
-            return FakeLocator(hrefs=self._hrefs)
-        return FakeLocator(count=0)  # no feed element -> loop breaks
+    def title(self) -> str:
+        return "Google Maps"
+
+    def content(self) -> str:
+        # Contains role="feed" so the flow treats the page as a real results page.
+        return '<html><body><div role="feed">' + "".join(
+            f'<div jsaction="click:x"><a href="{h}">t</a></div>' for h in self._hrefs
+        ) + "</div></body></html>"
+
+    def wait_for_selector(self, selector: str, **kwargs: Any) -> Any:
+        return object()
+
+    def wait_for_function(self, script: str, **kwargs: Any) -> Any:
+        return FakeHandle(None)
+
+    def wait_for_load_state(self, state: str, **kwargs: Any) -> None:
+        return None
 
     def wait_for_timeout(self, ms: int) -> None:
         return None
+
+    def reload(self, **kwargs: Any) -> None:
+        self.reloads += 1
+
+    def close(self) -> None:
+        return None
+
+    def locator(self, selector: str) -> FakeLocator:
+        # kept for the scroll-loop path; feeds are reported as present by content()
+        if selector.endswith("> a"):
+            return FakeLocator(hrefs=self._hrefs)
+        return FakeLocator(count=0)  # no feed element -> loop breaks
 
     def evaluate(self, script: str) -> Any:
         self.evaluated.append(script)
         return ""
 
-    def close(self) -> None:
+    def query_selector(self, selector: str) -> Any:
         return None
+
+
+class FakeContext:
+    def __init__(self, page: FakePage) -> None:
+        self.page = page
+        self.kwargs: dict[str, Any] = {}
+        self.closed = 0
+
+    def new_page(self) -> FakePage:
+        return self.page
+
+    def close(self) -> None:
+        self.closed += 1
+
+
+class FakeHandle:
+    def __init__(self, value: Any) -> None:
+        self._value = value
+
+    def json_value(self) -> Any:
+        return self._value
 
 
 class FakeBrowser:
@@ -186,9 +234,16 @@ class FakeBrowser:
         self.page = page
         self.closed = 0
         self.version = "161.0.8219.4"
+        self.contexts: list[FakeContext] = []
 
     def new_page(self) -> FakePage:
         return self.page
+
+    def new_context(self, **kwargs: Any) -> FakeContext:
+        ctx = FakeContext(self.page)
+        ctx.kwargs = kwargs
+        self.contexts.append(ctx)
+        return ctx
 
     def close(self) -> None:
         self.closed += 1

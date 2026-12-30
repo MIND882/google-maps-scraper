@@ -154,6 +154,52 @@ reports `BLOCKED`, not a false failure.
 If Google changes the Maps DOM you will see `EMPTY` (browser launched, zero results)
 rather than an error — that is a parser issue, not a browser provisioning issue.
 
+### When Browser Mode returns EMPTY (0 links / no place payload)
+
+Provisioning errors raise; EMPTY means Google answered with something that is not a results
+page. Since this milestone the two paths are diagnosed, not guessed:
+
+* `scripts/scrape_mode_smoke.py` separates `OK / EMPTY / BLOCKED / FAIL`.
+* `discover_place_links_detailed()` returns the captured page state (`results`, `consent`,
+  `blocked`, `app_shell`, `empty_page`, `unknown`) plus HTML counts, so an empty list
+  carries an explanation.
+* `consent` and `blocked` raise instead of silently returning nothing.
+* `scripts/browser_diagnostics.py` captures the real evidence into HTML + screenshot +
+  `report.json` (HTTP status, selector battery, `APP_INITIALIZATION_STATE` shape):
+
+```bash
+docker compose exec api python scripts/browser_diagnostics.py --mode search \
+  --keyword "dentist mumbai" --out /tmp/diag
+docker compose exec api python scripts/browser_diagnostics.py --mode place \
+  --url "https://www.google.com/maps/place/..." --out /tmp/diag
+```
+
+Run it twice: once as-is and once with `--no-context` to see the effect of sending
+Playwright's default `HeadlessChrome` UA with no `Accept-Language`.
+
+Two defects were found this way (and are covered by `tests/test_browser_extraction.py`
+against representative fixtures):
+
+1. **Race, not layout drift.** The port queried the DOM immediately after
+   `wait_until="domcontentloaded"`. `/maps/search` is a client-rendered SPA, so
+   `div[role=feed]` does not exist yet — zero links regardless of selectors. Fixed by
+   waiting for the feed (`wait_for_selector`) before collecting.
+2. **Place payload read from the wrong location.** `gmaps/place.go` looks for the `)]}'`
+   string inside the *nested* arrays of `APP_INITIALIZATION_STATE[3]` at index **6** then
+   **5**; the Python port scanned `APP_INITIALIZATION_STATE[3]` itself, a shape Google does
+   not emit, so it always returned null. Fixed by porting the Go lookup and keeping the old
+   shape as a fallback; extraction now also waits and retries like the Go job.
+
+Also ported from the reference implementation: consent-interstitial dismissal
+(`clickRejectCookiesIfRequired`) and a desktop UA + `Accept-Language` + locale context
+matching what Fast Mode already sends. The result selector itself
+(`div[role=feed] div[jsaction]>a`) is unchanged — it is still identical to the Go
+reference, and the fixtures show it matches a rendered feed.
+
+If `browser_diagnostics.py` reports `app_shell` after the 8 second wait, the markup
+genuinely changed: the `selector_counts` block in `report.json` shows which selectors still
+match, and that — not guesswork — drives the selector update.
+
 ### Image size note
 
 Browser Mode adds roughly 500 MB (Chromium + headless shell + ffmpeg + libraries). If a

@@ -43,6 +43,13 @@ class Settings(BaseSettings):
     browser_disable_dev_shm: bool = True
     browser_executable_path: str | None = None
     browser_launch_timeout_ms: int = Field(default=60_000, ge=0)
+    # Present the same desktop Chrome UA that Fast Mode already sends. Set to an empty
+    # string to keep Playwright's own HeadlessChrome UA.
+    browser_user_agent: str | None = None
+    browser_timezone_id: str | None = None
+    # Consent cookie as "NAME=VALUE" (e.g. "SOCS=CAISHAgBEhJnd3Nf..."). Lets Google return
+    # results instead of the consent interstitial for egress IPs in consent regions.
+    browser_consent_cookie: str | None = None
 
     # --- Bulk keyword scraping (agency-scale) -----------------------------------
     # Submission limits are intentionally decoupled from execution concurrency:
@@ -86,6 +93,22 @@ class Settings(BaseSettings):
     # P10 pipeline drain, run once per parent after all children are terminal.
     bulk_pipeline_batch_size: int = Field(default=500, ge=1)
     bulk_pipeline_max_passes: int = Field(default=20, ge=1)
+
+    def consent_cookie_dict(self) -> dict[str, object] | None:
+        """Parse ``BROWSER_CONSENT_COOKIE`` ("NAME=VALUE") into Playwright storage state."""
+        raw = (self.browser_consent_cookie or "").strip()
+        if not raw or "=" not in raw:
+            return None
+        name, _, value = raw.partition("=")
+        return {
+            "name": name.strip(),
+            "value": value.strip(),
+            "domain": ".google.com",
+            "path": "/",
+            "secure": True,
+            "httpOnly": False,
+            "sameSite": "None",
+        }
 
     @model_validator(mode="after")
     def validate_bulk_settings(self) -> "Settings":

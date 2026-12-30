@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<!-- Google's consent interstitial (redirect to consent.google.com), the exact state
+     gmaps/job.go clickRejectCookiesIfRequired exists to dismiss. Our Python port had no
+     equivalent, so the feed never appeared and discovery returned zero links. -->
+<html lang="en">
+<head><title>Before you continue to Google</title></head>
+<body>
+  <form action="https://consent.google.com/ml?continue=https://www.google.com/maps/search/dentist&amp;hl=en" method="POST">
+    <h1>Before you continue to Google</h1>
+    <p>Google uses cookies to deliver its services, to personalise ads and to analyse traffic.</p>
+    <button type="submit" name="submit" value="yes">Accept all</button>
+    <button type="submit" name="submit" value="no">Reject all</button>
+    <input type="submit" name="manage" value="Manage cookies">
+  </form>
+</body>
+</html>
