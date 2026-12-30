@@ -93,6 +93,7 @@ bloat the table.
 ## 7. API surface (`/api/v1/monitor`, all workspace-scoped)
 
 * `GET /monitor/summary` — active jobs, per-status counts, workers online, events today
+* `POST /monitor/ticket` — short-lived, workspace-scoped read credential for `EventSource`
 * `GET /monitor/jobs` — recent jobs with derived progress in one query (no N+1)
 * `GET /monitor/jobs/{id}` — snapshot: progress + last N events + worker states (survives
   refresh; identical after an API restart)
@@ -100,23 +101,65 @@ bloat the table.
   persisted events from `seq > cursor` first, then tails with a poll interval and keep-alive
   comments; terminates with `event: done` once the job is terminal and drained
 * `GET /monitor/workers` — heartbeat states, live/stale/offline classification
+* `GET /monitor/events` — workspace-wide SSE (the dashboard feed; covers concurrent jobs at once)
+* `GET /monitor/parents/{id}/events` — bulk parent plus all children via `parent_job_id`
+
+Implemented additions to this list, both forced by the browser rather than chosen:
+`EventSource` cannot send an `Authorization` header, so streams accept a `?ticket=` minted by
+`POST /monitor/ticket` (HMAC, `typ="stream"`, `MONITOR_STREAM_TICKET_TTL_SECONDS`, workspace
+bound) *in addition to* normal header auth; and the dashboard needs a cross-job feed, hence the
+workspace-wide stream. Tickets are checked against `workspace_members` on every open, so
+revoking access stops a stream that still holds an unexpired ticket.
 
 Reads are `SELECT`-only. The cursor is the primary key, so replay is index-only and cannot
-duplicate or lose events across reconnects.
+duplicate or lose events across reconnects. Cursor precedence is `Last-Event-ID` header →
+`?after_seq=` → current `MAX(seq)` (start at "now", never a guess about what the client saw).
+
+Each stream opens one short-lived session **per poll** rather than reusing the request session:
+FastAPI ≥ 0.106 exits `Depends(get_db)` before the response body is streamed, so a generator
+that used it would read through a closed session. A stream also cannot pin a connection for its
+whole life. Streams end with `event: done` when the job is terminal and drained, `event: renew`
+when the configured window elapses (the client re-tickets and resumes from its cursor), and
+`event: stream_error` if a read fails — never a silent hang.
+
+### Concurrency limit worth knowing
+
+Endpoints are sync `def`, so each open stream holds one Starlette threadpool slot for as long as
+it runs (default 40 threads). That is why `MONITOR_SSE_MAX_SECONDS` caps every stream: a
+dashboard reconnects, the slot is released, and an abandoned tab cannot hold one forever. The
+practical ceiling today is therefore a few dozen simultaneous dashboards per API process — raise
+`--workers`/`UVICORN_WORKERS` or the threadpool size if that is ever not enough. Nothing about
+scraping throughput depends on it: streams are read-only.
 
 ## 8. Milestones
 
 | Step | Deliverable | Independently testable |
 |---|---|---|
 | **L1** | Models + migration `0003`, `app/monitoring/{events,progress,heartbeat}.py`, instrumentation in `scrape_tasks`/`bulk_tasks`, unit tests | Yes — no HTTP layer involved |
-| **L2** | `app/api/v1/monitor.py` snapshot + SSE endpoints, API tests incl. resume and isolation | Yes |
-| **L3** | `/monitor` UI page (`EventSource`, counters, activity feed, worker cards) | Yes |
-| **L4** | Live verification against a running job in Docker + RUNBOOK | **Required before claiming "live monitoring works"** |
+| **L2** | ✅ done — `app/api/v1/monitor.py` (8 endpoints), `tests/test_monitor_api.py` (53 tests incl. resume, replay, ticket and isolation) | Yes |
+| **L3** | ✅ done — `/monitor` page in `app/web/routes.py`, `tests/test_monitor_ui.py` (35 tests) incl. the page's real JavaScript executed in Node | Yes |
+| **L4** | ⬜ **not done** — live verification against a running job in Docker + RUNBOOK | **Required before claiming "live monitoring works"** |
+
+L3 UI decisions (no reference design was supplied; built to match the existing shell):
+plain server-rendered HTML plus the shared `_shell()`, one `<style>` block and one inline
+script — no framework, no build step, no external assets. Layout is KPI cards → jobs table →
+workers → activity feed. Progress renders as a real percentage bar when determinate and as a
+moving indeterminate bar with the machine reason when not, so an unmeasurable job never shows a
+made-up number. The feed is capped at 200 rows, de-duplicates on `seq`, and every backend string
+is HTML-escaped (job labels and event messages originate from user-supplied keywords).
 
 ## 9. Explicit verification boundary
 
-This sandbox has **no PostgreSQL, no Docker, and no egress to Google**. L1/L2 are verified by
-compiled-SQL assertions, fake-session behavioural tests, offline `alembic --sql` migration
-checks, and FastAPI `TestClient` streaming tests. **A real SSE stream against a real running
-scrape job has NOT been verified here and will not be claimed until it is run against
-`docker compose up` (L4).**
+This sandbox has **no PostgreSQL, no Docker, and no egress to Google** (`which postgres initdb
+pg_ctl psql` → nothing). L1/L2 are verified by compiled-SQL assertions, fake-session
+behavioural tests, offline `alembic --sql` migration checks, and FastAPI `TestClient` streaming
+tests. L3 is verified by rendering the page, parsing its script with Node, and executing that
+script against a DOM stub.
+
+Verified over a real uvicorn process: `GET /monitor` → 200 `text/html`; `GET
+/api/v1/monitor/summary`, `/events`, `/jobs/{id}/events` → 401 without credentials; a malformed
+ticket → 401 with a specific reason; `GET /api/v1/monitor/ticket` → 405 (POST only).
+
+**Not verified, and not claimed:** an authenticated SSE stream carrying real events from a real
+scraping job through real PostgreSQL, worker heartbeats from a live Celery pool, or the dashboard
+in a real browser. Every one of those requires the Docker host (L4).
