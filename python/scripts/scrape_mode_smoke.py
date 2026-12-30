@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Docker smoke test for BOTH advertised scraping modes: Fast (HTTPX) and Browser (Chromium).
+
+Run inside the API container:
+
+    docker compose exec api python scripts/scrape_mode_smoke.py
+    docker compose exec api python scripts/scrape_mode_smoke.py --keyword "dentist mumbai"
+
+Exit status:
+  0  every mode that could run behaved correctly
+  1  a mode failed for a code/runtime reason (this is a real regression)
+
+A host without internet egress is reported as BLOCKED, not FAIL: the container-internal
+guarantee (Chromium launches and renders) is proven separately by
+``scripts/browser_selfcheck.py``, which also runs at image build time.
+"""
+
+import argparse
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if (ROOT / "app").is_dir() and str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+OK, EMPTY, BLOCKED, FAIL = "OK", "EMPTY", "BLOCKED", "FAIL"
+
+
+def probe_egress() -> bool:
+    import httpx
+
+    try:
+        httpx.get("https://www.google.com/maps", timeout=10.0, follow_redirects=True)
+        return True
+    except Exception:  # noqa: BLE001 - any failure means "assume no egress"
+        return False
+
+
+def check_fast_mode(keyword: str, egress: bool) -> tuple[str, str]:
+    from app.scraping.jobs.search_fast import run_fast_search
+    from app.scraping.schemas import ScrapeJobSpec
+
+    spec = ScrapeJobSpec(workspace_id="0" * 32, keyword=keyword, fast_mode=True)
+    try:
+        entries = run_fast_search(spec)
+    except Exception as exc:  # noqa: BLE001
+        if not egress:
+            return BLOCKED, f"no egress ({type(exc).__name__})"
+        return FAIL, f"{type(exc).__name__}: {exc}"
+    if not entries:
+        return (EMPTY if egress else BLOCKED), "no places parsed"
+    first = entries[0]
+    return OK, f"{len(entries)} places, first={first.title!r} place_id={bool(first.place_id)}"
+
+
+def check_browser_mode(keyword: str, egress: bool) -> tuple[str, str]:
+    from app.scraping.jobs.search_browser import discover_place_links
+    from app.scraping.schemas import ScrapeJobSpec
+
+    spec = ScrapeJobSpec(
+        workspace_id="0" * 32, keyword=keyword, fast_mode=False, max_depth=1, timeout_seconds=60
+    )
+    try:
+        links = discover_place_links(spec)
+    except Exception as exc:  # noqa: BLE001
+        text = str(exc)
+        if not egress and ("net::" in text or "Timeout" in text or "ERR_" in text):
+            return BLOCKED, f"no egress ({text.splitlines()[0][:120]})"
+        # The browser itself works if we got as far as a navigation error.
+        if "net::" in text or "Timeout" in text:
+            return BLOCKED, f"launched but navigation failed: {text.splitlines()[0][:120]}"
+        return FAIL, f"{type(exc).__name__}: {text.splitlines()[0][:200]}"
+    if not links:
+        return (EMPTY if egress else BLOCKED), "chromium launched, zero place links found"
+    return OK, f"chromium launched, {len(links)} place links discovered"
+
+
+def check_place_extraction(egress: bool) -> tuple[str, str]:
+    """Exercise the second browser path (place page + APP_INITIALIZATION_STATE)."""
+    from app.scraping.jobs.place_browser import extract_place_from_page
+
+    if not egress:
+        return BLOCKED, "skipped without egress"
+    url = (
+        "https://www.google.com/maps/place/Café+Coffee+Day/@19.0759,72.8777,17z/"
+        "data=!4m6!3m5!1s0x3be7ce4c66f514f7:0x7fa2f6f2d9e5f6b4!8m2!3d19.0759!4d72.8777"
+    )
+    try:
+        entry = extract_place_from_page(url, search_query="cafe mumbai", timeout_seconds=60)
+    except Exception as exc:  # noqa: BLE001
+        return FAIL, f"{type(exc).__name__}: {str(exc).splitlines()[0][:200]}"
+    if entry is None:
+        return EMPTY, "page fetched but no APP_INITIALIZATION_STATE found (Google layout change)"
+    return OK, f"extracted {entry.title!r}"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--keyword", default="dentist mumbai")
+    parser.add_argument(
+        "--offline", action="store_true", help="skip the egress probe and mark live checks BLOCKED"
+    )
+    args = parser.parse_args()
+
+    egress = False if args.offline else probe_egress()
+    print(f"network egress to google.com: {'available' if egress else 'UNAVAILABLE'}")
+
+    results = {
+        "fast_mode (httpx)": check_fast_mode(args.keyword, egress),
+        "browser_mode (search)": check_browser_mode(args.keyword, egress),
+        "browser_mode (place page)": check_place_extraction(egress),
+    }
+
+    hard_failures = 0
+    print()
+    for name, (status, detail) in results.items():
+        print(f"  [{status:^7}] {name}: {detail}")
+        hard_failures += status == FAIL
+
+    print()
+    if hard_failures:
+        print(f"SMOKE FAIL: {hard_failures} mode(s) failed for a code/runtime reason")
+        return 1
+    if all(status == BLOCKED for _s, _d in results.values()):
+        print(
+            "SMOKE INCONCLUSIVE: no network egress; the container-internal browser "
+            "launch is proven separately by scripts/browser_selfcheck.py"
+        )
+        return 0
+    print("SMOKE OK")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

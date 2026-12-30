@@ -1,5 +1,6 @@
 """Playwright browser-based place detail extraction (mirrors Go gmaps/place.go)."""
 
+from app.scraping.browser import launch_chromium, missing_package_error
 from app.scraping.parsers.place_parser import parse_place_json
 from app.scraping.schemas import PlaceEntry
 
@@ -31,12 +32,10 @@ def extract_place_from_page(
     try:
         from playwright.sync_api import sync_playwright
     except ImportError as exc:
-        raise RuntimeError(
-            "Playwright is not installed. Install with: pip install '.[scraping]'"
-        ) from exc
+        raise missing_package_error() from exc
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=headless)
+        browser = launch_chromium(p.chromium, headless=headless)
         try:
             page = browser.new_page()
             page.goto(place_url, wait_until="domcontentloaded", timeout=timeout_seconds * 1000)

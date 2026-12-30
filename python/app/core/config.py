@@ -35,6 +35,15 @@ class Settings(BaseSettings):
     # Configured per-workspace policies will be implemented in later phases.
     raw_retention_days: int | None = Field(default=None, ge=1)
 
+    # --- Browser mode (Playwright Chromium) -------------------------------------
+    # headless must stay true for workers; --no-sandbox is auto-detected (root/container)
+    # unless browser_no_sandbox pins it explicitly.
+    browser_headless: bool = True
+    browser_no_sandbox: bool | None = None
+    browser_disable_dev_shm: bool = True
+    browser_executable_path: str | None = None
+    browser_launch_timeout_ms: int = Field(default=60_000, ge=0)
+
     # --- Bulk keyword scraping (agency-scale) -----------------------------------
     # Submission limits are intentionally decoupled from execution concurrency:
     # raising the keyword ceiling never raises the number of live scrape sessions.

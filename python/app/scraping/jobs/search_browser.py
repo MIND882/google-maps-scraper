@@ -5,6 +5,7 @@ Playwright is an optional runtime dependency (``pip install ".[scraping]"``).
 
 from urllib.parse import quote_plus
 
+from app.scraping.browser import launch_chromium, missing_package_error
 from app.scraping.schemas import ScrapeJobSpec
 
 
@@ -37,16 +38,14 @@ def discover_place_links(
     try:
         from playwright.sync_api import sync_playwright
     except ImportError as exc:
-        raise RuntimeError(
-            "Playwright is not installed. Install with: pip install '.[scraping]'"
-        ) from exc
+        raise missing_package_error() from exc
 
     url = build_maps_search_url(spec, lat=lat, lon=lon)
     seen: set[str] = set()
     links: list[str] = []
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=headless)
+        browser = launch_chromium(p.chromium, headless=headless)
         try:
             page = browser.new_page()
             page.goto(url, wait_until="domcontentloaded", timeout=spec.timeout_seconds * 1000)

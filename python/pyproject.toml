@@ -26,7 +26,12 @@ dependencies = [
 
 [project.optional-dependencies]
 scraping = [
-    "playwright>=1.45,<2.0",
+    # Pinned exactly so Docker rebuilds are reproducible and the Chromium build stays
+    # matched to the driver: the image installs browsers with *this* package version
+    # (`python -m playwright install --with-deps chromium`), which for 1.66.1 fetches
+    # Chromium r1260 / Chrome for Testing 161.0.8219.4. To upgrade, bump this pin and
+    # rebuild the image so the browser revision moves with it.
+    "playwright==1.66.1",
 ]
 dev = [
     "pytest>=8.2,<9.0",
