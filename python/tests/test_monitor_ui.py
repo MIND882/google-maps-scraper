@@ -15,6 +15,7 @@ import json
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -57,8 +58,12 @@ def _run_harness() -> dict:
     return json.loads(out.stdout)
 
 
+_TMP_DIR = tempfile.mkdtemp(prefix="monitor-ui-")
+
+
 def _script_file() -> Path:
-    target = Path(pytest.__file__).resolve().parent.parent / ".monitor_script.js"
+    """The page script, written to a temp dir so tests leave nothing in the repo."""
+    target = Path(_TMP_DIR) / "monitor_script.js"
     target.write_text(MONITOR_SCRIPT, encoding="utf-8")
     return target
 

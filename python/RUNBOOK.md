@@ -207,6 +207,124 @@ deployment only ever uses Fast Mode, build that image from a target that omits t
 browser layer — but do **not** remove `pip install ".[scraping]"`, since both modes are
 advertised platform features.
 
+## 2c. Live Scraping Monitor (P14) — Deploy & Verify
+
+Durable job events, derived progress and worker heartbeats, exposed as snapshot endpoints plus a
+resumable SSE stream, and rendered at `/monitor`. It needs **no new infrastructure**: PostgreSQL
+(already required), the existing Celery worker, and the existing API process. Nothing changes
+Fast Mode, Browser Mode or any existing table.
+
+### Deploy
+
+```bash
+cd python
+docker compose up --build -d
+docker compose exec api alembic upgrade head        # applies 0003_scrape_job_monitoring
+docker compose exec api alembic current             # expect 0003_scrape_job_monitoring (head)
+```
+
+Optional settings (all already defaulted in `.env.example`):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MONITOR_ENABLED` | `true` | `false` makes every monitor endpoint answer 503 |
+| `MONITOR_SSE_POLL_SECONDS` | `1.0` | how often a stream reads for new rows |
+| `MONITOR_SSE_BATCH_SIZE` | `200` | rows per read; also caps a snapshot's event tail |
+| `MONITOR_SSE_MAX_SECONDS` | `900` | per-stream window; the browser re-tickets and resumes |
+| `MONITOR_SSE_KEEPALIVE_POLLS` | `5` | idle polls between `: keep-alive` comment frames |
+| `MONITOR_STREAM_TICKET_TTL_SECONDS` | `300` | lifetime of the EventSource read credential |
+| `MONITOR_WORKER_STALE_SECONDS` | `90` | a worker with no heartbeat this long is stale (DB clock) |
+| `MONITOR_EVENT_RETENTION_DAYS` | `14` | pruning target for the append-only event table |
+
+Start a worker (the API image ships Celery and Chromium):
+
+```bash
+docker compose exec -d api celery -A app.workers.celery_app worker --loglevel=info \
+  -Q scraping --concurrency=2
+docker compose exec api celery -A app.workers.celery_app inspect ping   # worker reachable
+```
+
+### Verify without a scraping job (structure)
+
+Open **http://localhost:8000/monitor** and log in. Then, with a real access token:
+
+```bash
+WS=<your workspace uuid>
+TOK=<access token from the browser's localStorage key lp_access_token>
+
+curl -s -H "Authorization: Bearer $TOK" "http://localhost:8000/api/v1/monitor/summary?workspace_id=$WS"
+curl -s -H "Authorization: Bearer $TOK" "http://localhost:8000/api/v1/monitor/jobs?workspace_id=$WS" | head -c 400
+curl -s -H "Authorization: Bearer $TOK" "http://localhost:8000/api/v1/monitor/workers?workspace_id=$WS"
+```
+
+Unauthenticated calls must return 401, a non-member 403, and a malformed ticket 401:
+
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" "http://localhost:8000/api/v1/monitor/events?workspace_id=$WS"
+curl -s "http://localhost:8000/api/v1/monitor/events?workspace_id=$WS&ticket=garbage"
+```
+
+### Verify the stream, including replay
+
+```bash
+TICKET=$(curl -s -X POST -H "Authorization: Bearer $TOK" \
+  "http://localhost:8000/api/v1/monitor/ticket?workspace_id=$WS" | python -c "import sys,json;print(json.load(sys.stdin)['ticket'])")
+
+# 1. live tail (Ctrl-C to stop)
+curl -N -H "Authorization: Bearer $TOK" \
+  "http://localhost:8000/api/v1/monitor/events?workspace_id=$WS"
+
+# 2. same stream through a ticket, as the browser does
+curl -N "http://localhost:8000/api/v1/monitor/events?workspace_id=$WS&ticket=$TICKET"
+
+# 3. replay from a cursor via the protocol header: must start strictly AFTER seq 5
+curl -N -H "Authorization: Bearer $TOK" -H "Last-Event-ID: 5" \
+  "http://localhost:8000/api/v1/monitor/events?workspace_id=$WS"
+```
+
+Acceptance for (3): no `id:` line ≤ 5 appears, and the first frame carries the next persisted
+cursor. Repeating the request must yield the identical sequence — that is the reconnect contract
+the dashboard depends on.
+
+### Verify with a real job (this is L4 — required before claiming live monitoring works)
+
+```bash
+# workspace_id is part of the JSON body for POST /scrape (no query parameter)
+curl -s -X POST "http://localhost:8000/api/v1/scrape" \
+  -H "Authorization: Bearer $TOK" -H "Content-Type: application/json" \
+  -d '{"workspace_id":"'"$WS"'","keyword":"dentist mumbai","fast_mode":true,"max_depth":1}'   | python -c "import sys,json;d=json.load(sys.stdin);print('job', d['id'], d['status'])"
+```
+
+Watch `http://localhost:8000/monitor` and confirm **all** of these:
+
+1. The queued job appears with a status badge, and a running single-keyword job shows a
+   **moving indeterminate bar with its reason** — not a percentage.
+2. `Active queries` and `Businesses collected` rise as the worker progresses.
+3. The activity feed shows timestamped `task_received` → `request_started` →
+   `request_completed` → `observations_saved` → `businesses_collected` → `job_completed`.
+4. A worker card turns online within one poll and reports started/finished counters.
+5. **Refresh the page mid-job**: counters and feed reconstruct identically (they come from
+   PostgreSQL, not from browser state), with no duplicated feed rows.
+6. **Restart the API container mid-job** (`docker compose restart api`): the stream reconnects,
+   resumes from the last cursor, and shows no gap or repeat.
+7. Submit two jobs at once: both appear, each with its own progress, and the single feed carries
+   events for both (job ids are shown per row).
+8. Fail a job deliberately (e.g. an unreachable site with `extract_email` or a bad keyword) and
+   confirm `query_failed` / `job_failed` reach the feed at error level and `Failed queries` rises.
+9. Kill the worker (`docker compose exec api pkill -f "celery -A"`) and confirm the card turns
+   offline/stale after `MONITOR_WORKER_STALE_SECONDS` using the **database** clock.
+10. Finally: `SELECT count(*) FROM scrape_job_events WHERE workspace_id = '<ws>';` should match the
+    feed length ceiling, and pruning is governed by `MONITOR_EVENT_RETENTION_DAYS`.
+
+### Status
+
+L1 (event store, progress derivation, heartbeats), L2 (endpoints + SSE) and L3 (`/monitor`) are
+implemented and covered by automated tests — 53 API tests and 35 UI tests, the UI ones executing
+the page's real JavaScript in Node. **None of it has been observed against a live PostgreSQL
+scraping job**: the development sandbox has no PostgreSQL server and no Docker. Steps 1–10 above
+are the outstanding verification, and "live monitoring works" should not be considered claimed
+until they pass on a real host.
+
 ## 3. Backup & Recovery (Never Delete Volumes in Production)
 
 ```bash
