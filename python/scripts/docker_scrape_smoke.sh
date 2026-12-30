@@ -9,8 +9,8 @@
 # containers so your local compose stack and PostgreSQL volume are untouched.
 #
 # Checks, in order:
-#   1. the image builds (which itself requires the driver preflight, the browser
-#      download and the launch self-check to have succeeded)
+#   1. the image builds (which itself requires the app package to be importable at the
+#      self-check layer, plus the driver preflight, browser download and launch check)
 #   2. Playwright's Node driver starts inside the container (libatomic et al present)
 #   3. Chromium launches AND renders as root with Docker's default 64 MB /dev/shm
 #      (precisely the configuration that used to fail)
@@ -26,7 +26,7 @@ cd "$(dirname "$0")/.."
 fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
 step() { echo; echo "=== $* ==="; }
 
-step "1/5 build image $IMAGE"
+step "1/6 build image $IMAGE"
 if [[ "$SKIP_BUILD" != "1" ]]; then
   docker build -t "$IMAGE" . || fail "image build failed (build runs playwright preflight + browser self-check)"
 else
@@ -34,20 +34,27 @@ else
   echo "reusing existing image"
 fi
 
-step "2/5 Playwright Node driver can start (bootstrap libraries)"
+step "2/6 Playwright Node driver can start (bootstrap libraries)"
 docker run --rm "$IMAGE" python scripts/playwright_preflight.py \
   || fail "playwright driver cannot start; the image is missing libatomic1/libstdc++6"
 
-step "3/5 Chromium launch + render (root, default 64MB /dev/shm)"
+step "3/6 application package importable from any working directory"
+# -w / runs from the filesystem root: catches a missing PYTHONPATH or a self-check layer
+# that ran before `COPY app ./app` ("No module named 'app'").
+docker run --rm -w / "$IMAGE" python -c \
+  'import app.main, app.scraping.browser; print("IMPORT OK", app.__file__)' \
+  || fail "app package is not importable in the image (check PYTHONPATH / COPY order)"
+
+step "4/6 Chromium launch + render (root, default 64MB /dev/shm)"
 # No --shm-size flag on purpose: prove the container-safe launch args are enough.
 docker run --rm --memory=1g "$IMAGE" python scripts/browser_selfcheck.py \
   || fail "chromium did not launch/render inside the container"
 
-step "3b/5 same check with a larger /dev/shm"
+step "4b/6 same check with a larger /dev/shm"
 docker run --rm --shm-size=1g "$IMAGE" python scripts/browser_selfcheck.py \
   || fail "chromium failed even with --shm-size=1g"
 
-step "4/5 Fast Mode independence from Playwright"
+step "5/6 Fast Mode independence from Playwright"
 docker run --rm -e PYTHONPATH=/app "$IMAGE" python - <<'PY' || fail "fast mode regressed"
 import sys
 from importlib.abc import MetaPathFinder
@@ -71,7 +78,7 @@ assert spec.fast_mode
 print("FAST MODE OK: imports and entry points resolve without playwright")
 PY
 
-step "5/5 live scrape modes (fast + browser)"
+step "6/6 live scrape modes (fast + browser)"
 docker run --rm --shm-size=1g "$IMAGE" python scripts/scrape_mode_smoke.py --keyword "$KEYWORD" \
   || fail "scrape mode smoke failed"
 

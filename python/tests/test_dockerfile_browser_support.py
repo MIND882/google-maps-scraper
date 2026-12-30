@@ -86,6 +86,49 @@ def test_browser_selfcheck_is_still_gated_at_build_time() -> None:
     assert "RUN python ./scripts/browser_selfcheck.py" in DOCKERFILE
 
 
+def _layer_index(needle: str) -> int:
+    """Line number of the first Dockerfile line containing ``needle`` (fail if absent)."""
+    for index, line in enumerate(DOCKERFILE.splitlines()):
+        if needle in line:
+            return index
+    raise AssertionError(f"Dockerfile no longer contains: {needle}")
+
+
+def test_app_package_is_copied_before_the_build_self_check() -> None:
+    """The self-check imports app.scraping.browser, so that layer must already exist.
+
+    The Mac build failed with `SELF-CHECK FAIL: ... No module named 'app'` because
+    `RUN python ./scripts/browser_selfcheck.py` preceded `COPY app ./app`.
+    """
+    copy_app = _layer_index("COPY app ./app")
+    self_check = _layer_index("RUN python ./scripts/browser_selfcheck.py")
+    assert copy_app < self_check, (
+        f"COPY app ./app (line {copy_app}) must precede the browser self-check "
+        f"(line {self_check}): the check imports app.scraping.browser"
+    )
+
+
+def test_pythonpath_is_set_so_scripts_import_app_regardless_of_cwd() -> None:
+    assert "PYTHONPATH=/app" in DOCKERFILE
+
+
+def test_scripts_are_available_before_the_preflight_and_self_check() -> None:
+    copy_scripts = _layer_index("COPY scripts ./scripts")
+    assert copy_scripts < _layer_index("RUN python ./scripts/playwright_preflight.py")
+    assert copy_scripts < _layer_index("RUN python ./scripts/browser_selfcheck.py")
+
+
+def test_selfcheck_separates_app_import_failure_from_browser_failure() -> None:
+    """A build-context problem must not be misreported as a Playwright failure."""
+    source = (ROOT / "scripts" / "browser_selfcheck.py").read_text(encoding="utf-8")
+    assert "application package not importable" in source
+    assert "7" in source  # dedicated exit code
+    # The app import must happen before sync_playwright(), not inside the session block.
+    assert source.index("from app.scraping import browser") < source.index(
+        "from playwright.sync_api import sync_playwright"
+    )
+
+
 def test_docker_compose_remains_untouched_by_browser_support() -> None:
     # Requirement: this fix must not alter compose or the PostgreSQL volume config.
     assert "playwright" not in COMPOSE.lower()

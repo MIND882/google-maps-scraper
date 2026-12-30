@@ -3,10 +3,16 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    DEBIAN_FRONTEND=noninteractive \
-    # Browsers live in a shared path so the build-time download and the runtime process
-    # (API or Celery worker, root or not) resolve the same Chromium build.
-    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+    DEBIAN_FRONTEND=noninteractive
+
+# Scripts are invoked as `python ./scripts/<name>.py`, which puts the *script* directory
+# on sys.path (not the project root), so `import app` only resolves because PYTHONPATH is
+# set explicitly here.
+ENV PYTHONPATH=/app
+
+# Browsers live in a shared path so the build-time download and the runtime process
+# (API or Celery worker, root or not) resolve the same Chromium build.
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 WORKDIR /app
 
@@ -50,13 +56,17 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && chmod -R a+rX /ms-playwright
 
-# Fail the build if the browser cannot actually launch and render, so an image where
-# Browser Mode is broken can never be produced.
-RUN python ./scripts/browser_selfcheck.py
-
+# Application code must be copied BEFORE the self-check: browser_selfcheck.py imports
+# app.scraping.browser, the container-safe launch helper it exists to verify. Placing the
+# copies here also keeps the heavy browser layer cached (only this cheap layer re-runs
+# when app code changes).
 COPY alembic.ini ./alembic.ini
 COPY alembic ./alembic
 COPY app ./app
+
+# Fail the build if the browser cannot actually launch and render, so an image where
+# Browser Mode is broken can never be produced.
+RUN python ./scripts/browser_selfcheck.py
 
 EXPOSE 8000
 

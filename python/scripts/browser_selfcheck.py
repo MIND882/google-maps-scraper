@@ -13,7 +13,9 @@ mechanism ``place_browser`` uses to read ``APP_INITIALIZATION_STATE``).
 Run ``scripts/playwright_preflight.py`` first if this reports a driver/library problem.
 
 Exit codes: 0 ok, 2 playwright missing, 3 chromium binary missing,
-4 chromium launch failed, 5 render/evaluate failed, 6 node driver cannot start.
+4 chromium launch failed, 5 render/evaluate failed, 6 node driver cannot start,
+7 application package not importable (build-context / PYTHONPATH problem, not a browser
+problem — keep this distinct so an import-path failure is never misread as Playwright).
 """
 
 import os
@@ -31,9 +33,15 @@ def fail(code: int, message: str) -> int:
     return code
 
 
-def check(playwright: object) -> int:
-    """Launch Chromium and prove it renders. ``playwright`` is a live session."""
-    from app.scraping.browser import BrowserUnavailableError, chromium_launch_args, launch_chromium
+def check(playwright: object, browser_module: object) -> int:
+    """Launch Chromium and prove it renders. ``playwright`` is a live session.
+
+    ``browser_module`` is the already-imported ``app.scraping.browser``: importing it here
+    would hide an application import-path failure behind a browser error message.
+    """
+    launch_chromium = browser_module.launch_chromium  # type: ignore[attr-defined]
+    BrowserUnavailableError = browser_module.BrowserUnavailableError  # type: ignore[assignment]
+    chromium_launch_args = browser_module.chromium_launch_args  # type: ignore[attr-defined]
 
     print(f"launch args: {chromium_launch_args()}")
     print(f"PLAYWRIGHT_BROWSERS_PATH={os.environ.get('PLAYWRIGHT_BROWSERS_PATH', '<unset>')}")
@@ -84,6 +92,18 @@ def check(playwright: object) -> int:
 
 
 def main() -> int:
+    # Resolve the application package FIRST, before any browser work: a build-context or
+    # PYTHONPATH problem must be reported as such, not as "Playwright could not start".
+    try:
+        from app.scraping import browser as browser_module
+    except ImportError as exc:
+        return fail(
+            7,
+            f"application package not importable ({exc}) — the image must COPY app/ "
+            f"before this check runs and set PYTHONPATH=/app "
+            f"(script root: {ROOT}, cwd: {Path.cwd()}, sys.path[0]: {sys.path[0]})",
+        )
+
     try:
         from playwright.sync_api import sync_playwright
     except ImportError as exc:
@@ -91,7 +111,7 @@ def main() -> int:
 
     try:
         with sync_playwright() as playwright:
-            return check(playwright)
+            return check(playwright, browser_module)
     except Exception as exc:  # noqa: BLE001 - the driver itself failed to start
         text = str(exc)
         if "error while loading shared libraries" in text.lower() or "libatomic" in text.lower():

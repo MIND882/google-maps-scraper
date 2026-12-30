@@ -62,12 +62,23 @@ The `Dockerfile` provisions Browser Mode in four ordered steps, and the build it
 fails if any of them is wrong:
 
 ```dockerfile
+ENV PYTHONPATH=/app                     # scripts run as python ./scripts/x.py
 RUN apt-get install -y --no-install-recommends libatomic1 libstdc++6  # BEFORE any playwright CLI
 RUN pip install ".[scraping]"                 # installs the pinned Playwright package
+COPY scripts ./scripts                  # tooling first: preflight needs no app/
 RUN python ./scripts/playwright_preflight.py  # driver can start? (fails early if not)
 RUN python -m playwright install --with-deps chromium   # matching browser + OS libs
+COPY app ./app                          # app code BEFORE the self-check (it imports app/)
 RUN python ./scripts/browser_selfcheck.py     # real launch + render, or build fails
 ```
+
+**Why `COPY app ./app` must precede the self-check.** `browser_selfcheck.py` verifies the
+*application's* container-safe launch helper, so it imports `app.scraping.browser`. If the
+check runs before the code is copied, the build fails with
+`SELF-CHECK FAIL: application package not importable (No module named 'app')` (exit code 7).
+Note that `PYTHONPATH` alone cannot fix that — the files must exist in the layer first.
+`python -m playwright ...` and the preflight do not import `app`, which is why they pass
+even when this ordering is wrong.
 
 **Why `libatomic1` must be installed first.** `playwright install --with-deps` is not
 Python code — it execs Playwright's bundled native driver (`playwright/driver/node`),
@@ -131,6 +142,7 @@ reports `BLOCKED`, not a false failure.
 
 | Error cause (shown in the message) | Symptom | Fix |
 |---|---|---|
+| *(exit 7, not a browser cause)* | `SELF-CHECK FAIL: application package not importable (No module named 'app')` during `docker build` | Build-layer ordering, not Playwright: `COPY app ./app` must precede `RUN python ./scripts/browser_selfcheck.py`, and `ENV PYTHONPATH=/app` must be set (a script run as `python ./scripts/x.py` gets the *script* dir on `sys.path`, not the project root) |
 | `node_driver_unusable` | `playwright/driver/node: error while loading shared libraries: libatomic.so.1` during `docker build` | Install the bootstrap library **before** any Playwright command: `apt-get install -y --no-install-recommends libatomic1 libstdc++6` (the image does this; `--with-deps` cannot self-heal it). Verify with `python scripts/playwright_preflight.py` |
 | `playwright_not_installed` | `No module named 'playwright'` | Image was built without the extra: rebuild with `docker compose build --no-cache api`; locally `pip install ".[scraping]"` |
 | `browser_not_installed` | `Executable doesn't exist at /ms-playwright/chromium-<rev>/…` | `docker compose exec api python -m playwright install --with-deps chromium`, or rebuild. A `PLAYWRIGHT_BROWSERS_PATH` mismatch between build and runtime causes this too |
