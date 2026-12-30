@@ -12,6 +12,10 @@ from app.core.config import get_settings
 
 ACCESS_TOKEN_TTL_SECONDS = 3600  # 1 hour
 REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 3600  # 7 days
+# EventSource cannot send an Authorization header, so the live stream uses a short-lived,
+# workspace-bound ticket in the query string instead of the long-lived access token. The
+# ticket grants read access to one workspace's event stream and nothing else.
+STREAM_TICKET_TTL_SECONDS = 300  # 5 minutes
 
 
 class TokenError(ValueError):
@@ -102,6 +106,16 @@ def create_refresh_token(user_id: int, *, workspace_id: str | None = None) -> st
         user_id=user_id,
         token_type="refresh",
         ttl_seconds=REFRESH_TOKEN_TTL_SECONDS,
+        workspace_id=workspace_id,
+    )
+
+
+def create_stream_ticket(user_id: int, *, workspace_id: str, ttl_seconds: int) -> str:
+    """Mint the read-only credential accepted by ``GET /monitor/.../events``."""
+    return _create_token(
+        user_id=user_id,
+        token_type="stream",
+        ttl_seconds=ttl_seconds,
         workspace_id=workspace_id,
     )
 

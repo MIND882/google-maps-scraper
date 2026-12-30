@@ -55,6 +55,10 @@ class Settings(BaseSettings):
     monitor_enabled: bool = True
     # SSE tail poll interval and a hard cap so a stream cannot hold a threadpool slot forever.
     monitor_sse_poll_seconds: float = Field(default=1.0, gt=0)
+    monitor_sse_batch_size: int = Field(default=200, ge=1, le=1000)
+    monitor_sse_keepalive_polls: int = Field(default=5, ge=1, le=600)
+    monitor_stream_ticket_ttl_seconds: int = Field(default=300, ge=10, le=3600)
+    monitor_jobs_list_limit: int = Field(default=50, ge=1, le=200)
     monitor_sse_max_seconds: int = Field(default=900, ge=1)
     # A worker with no heartbeat within this window is reported stale (DB clock).
     monitor_worker_stale_seconds: int = Field(default=90, ge=5)
