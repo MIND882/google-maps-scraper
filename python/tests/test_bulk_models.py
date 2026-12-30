@@ -91,6 +91,14 @@ def test_child_parent_fk_cascades_with_named_constraint() -> None:
     assert {fk.ondelete for fk in col.foreign_keys} == {"CASCADE"}
 
 
+def test_provenance_index_added_for_business_counting() -> None:
+    """count_job_businesses needs (workspace_id, source_job_id) to stay cheap."""
+    obs_indexes = {idx.name for idx in Base.metadata.tables["raw_observations"].indexes}
+    assert "idx_observations_source_job" in obs_indexes
+    # The immutability guarantees from P2 must be untouched by P12.
+    assert "uq_observations_hash" in obs_indexes
+
+
 def test_queue_access_path_indexes_exist() -> None:
     job_indexes = {idx.name for idx in Base.metadata.tables["scrape_job_metadata"].indexes}
     assert {"ix_sjm_parent_status", "ix_sjm_claimable", "ix_sjm_retry_due",

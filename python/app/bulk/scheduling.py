@@ -82,6 +82,8 @@ class BulkLimits:
     max_attempts: int
     retry_backoff_seconds: int
     keywords_per_hour_per_workspace: int
+    pipeline_batch_size: int
+    pipeline_max_passes: int
     source: str = "settings"
 
     @classmethod
@@ -107,6 +109,8 @@ class BulkLimits:
             max_attempts=settings.bulk_max_attempts,
             retry_backoff_seconds=settings.bulk_retry_backoff_seconds,
             keywords_per_hour_per_workspace=settings.bulk_keywords_per_hour_per_workspace,
+            pipeline_batch_size=settings.bulk_pipeline_batch_size,
+            pipeline_max_passes=settings.bulk_pipeline_max_passes,
         )
         if not overrides:
             return limits

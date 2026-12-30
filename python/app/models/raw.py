@@ -35,6 +35,8 @@ class RawObservation(Base, UUIDPrimaryKeyMixin, TenantMixin):
             unique=True,
         ),
         Index("idx_observations_business", "workspace_id", "business_id", "ingested_at"),
+        # P12: per-job provenance lookups (businesses collected by a bulk parent).
+        Index("idx_observations_source_job", "workspace_id", "source_job_id"),
         Index(
             "idx_observations_keys",
             "workspace_id",

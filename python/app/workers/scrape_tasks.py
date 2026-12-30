@@ -61,8 +61,22 @@ def execute_scrape_job(
     session: Session,
     celery_task_id: str | None = None,
     job_metadata_id: str | None = None,
+    source_job_id: str | None = None,
+    finalize_job_row: bool = True,
+    defer_pipeline: bool = False,
 ) -> dict[str, Any]:
-    """Run a scrape job and persist raw observations via P2 IngestionService."""
+    """Run a scrape job and persist raw observations via P2 IngestionService.
+
+    The three trailing parameters exist for the P12 bulk path and default to today's
+    behaviour, so single-keyword jobs are completely unchanged:
+
+    * ``source_job_id`` — provenance tag written onto raw observations (the bulk path
+      tags them with the child job id so a parent's business count can be computed).
+    * ``finalize_job_row`` — when False the caller owns the job row's terminal state
+      (bulk children need an owner-guarded transition that also bumps parent counters).
+    * ``defer_pipeline`` — when True the P4->P6->P7 pipeline is not run per job; the
+      bulk parent runs it once after all children reach a terminal state.
+    """
     workspace_id = uuid.UUID(spec.workspace_id)
     meta_uuid = uuid.UUID(job_metadata_id) if job_metadata_id else None
     job_meta = _get_or_create_job_metadata(
@@ -85,21 +99,26 @@ def execute_scrape_job(
             workspace_id=workspace_id,
             payloads=[entry.to_raw_payload() for entry in entries],
             source="google_maps",
-            source_job_id=celery_task_id or str(job_meta.id),
+            source_job_id=source_job_id or celery_task_id or str(job_meta.id),
             search_query=spec.keyword,
             scrape_job_metadata_id=job_meta.id,
         )
 
-        job_meta.status = "completed"
-        job_meta.result_count = batch.inserted + batch.duplicate
-        session.commit()
+        observed = batch.inserted + batch.duplicate
+        if finalize_job_row:
+            job_meta.status = "completed"
+            job_meta.result_count = observed
+            session.commit()
 
-        # Connect P4 (normalization/dedup) -> P6 (classification) -> P7 (scoring).
-        pipeline_counters = process_workspace_observations(
-            session,
-            workspace_id=workspace_id,
-            limit=max(200, batch.inserted + batch.duplicate),
-        )
+        counters: dict[str, int] = {}
+        if not defer_pipeline:
+            # Connect P4 (normalization/dedup) -> P6 (classification) -> P7 (scoring).
+            pipeline_counters = process_workspace_observations(
+                session,
+                workspace_id=workspace_id,
+                limit=max(200, observed),
+            )
+            counters = pipeline_counters.to_dict()
 
         logger.info(
             "scrape_job_completed",
@@ -108,24 +127,28 @@ def execute_scrape_job(
             inserted=batch.inserted,
             duplicate=batch.duplicate,
             failed=batch.failed,
-            **pipeline_counters.to_dict(),
+            **counters,
         )
         return {
             "job_metadata_id": str(job_meta.id),
             "workspace_id": str(workspace_id),
             "status": job_meta.status,
             "result_count": job_meta.result_count,
+            # ``observed`` is the authoritative per-job count even when the caller
+            # (bulk path) owns finalizing the job row.
+            "observed": observed,
             "inserted": batch.inserted,
             "duplicate": batch.duplicate,
             "failed": batch.failed,
-            **pipeline_counters.to_dict(),
+            **counters,
         }
     except Exception as exc:
         session.rollback()
-        failed_job = session.get(ScrapeJobMetadata, job_meta.id) or job_meta
-        failed_job.status = "failed"
-        session.add(failed_job)
-        session.commit()
+        if finalize_job_row:
+            failed_job = session.get(ScrapeJobMetadata, job_meta.id) or job_meta
+            failed_job.status = "failed"
+            session.add(failed_job)
+            session.commit()
         logger.error(
             "scrape_job_failed",
             workspace_id=str(workspace_id),

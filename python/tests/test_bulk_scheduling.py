@@ -30,7 +30,7 @@ def test_defaults_match_the_agency_scale_targets() -> None:
     assert limits.max_keyword_length == 200
     assert limits.max_lines == 20_000
     assert limits.workspace_concurrency == 2
-    assert limits.global_concurrency == 8
+    assert limits.global_concurrency == 4
     assert limits.source == "settings"
 
 

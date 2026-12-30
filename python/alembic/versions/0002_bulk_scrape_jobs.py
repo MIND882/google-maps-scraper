@@ -14,6 +14,8 @@ STRICTLY ADDITIVE. Nothing is dropped, renamed or semantically altered:
 
 Existing rows are never touched: legacy single-keyword jobs keep
 ``parent_id IS NULL`` and continue to run through the unchanged code path.
+The one addition to an existing table is a non-unique index on
+``raw_observations (workspace_id, source_job_id)``; no data is rewritten.
 """
 
 from collections.abc import Sequence
@@ -161,8 +163,16 @@ def upgrade() -> None:
         postgresql_where=sa.text("status = 'running'"),
     )
 
+    # Per-job provenance: "businesses collected" is counted per parent (requirement 8).
+    op.create_index(
+        "idx_observations_source_job",
+        "raw_observations",
+        ["workspace_id", "source_job_id"],
+    )
+
 
 def downgrade() -> None:
+    op.drop_index("idx_observations_source_job", table_name="raw_observations")
     op.drop_index("ix_sjm_running_started", table_name="scrape_job_metadata")
     op.drop_index("ix_sjm_retry_due", table_name="scrape_job_metadata")
     op.drop_index("ix_sjm_claimable", table_name="scrape_job_metadata")

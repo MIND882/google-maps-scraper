@@ -70,6 +70,7 @@ def test_alembic_offline_upgrade_includes_bulk_job_objects(capsys) -> None:
     assert "ALTER TABLE scrape_job_metadata ADD COLUMN max_attempts" in sql
     assert "CREATE INDEX ix_sjm_claimable" in sql
     assert "CREATE INDEX ix_sjm_retry_due" in sql
+    assert "CREATE INDEX idx_observations_source_job ON raw_observations" in sql
     assert "FOREIGN KEY(parent_id) REFERENCES bulk_scrape_jobs" in sql
     # Additive only: the initial schema objects must still be created unchanged.
     assert "CREATE TABLE scrape_job_metadata" in sql
@@ -83,6 +84,7 @@ def test_alembic_offline_downgrade_of_bulk_revision_is_clean(capsys) -> None:
     assert "DROP TABLE bulk_scrape_jobs" in sql
     assert "ALTER TABLE scrape_job_metadata DROP COLUMN parent_id" in sql
     assert "DROP INDEX ix_sjm_claimable" in sql
+    assert "DROP INDEX idx_observations_source_job" in sql
     assert "DROP CONSTRAINT fk_sjm_parent_bulk_job" in sql
     # Downgrading P12 must never touch the pre-existing schema.
     assert "DROP TABLE scrape_job_metadata" not in sql

@@ -58,8 +58,10 @@ class Settings(BaseSettings):
     bulk_query_batch_size: int = Field(default=20, ge=1, le=500)
     # Max child queries running at once for a single workspace.
     bulk_workspace_concurrency: int = Field(default=2, ge=1)
-    # Max child queries running at once across the whole platform.
-    bulk_global_concurrency: int = Field(default=8, ge=1)
+    # Max child queries running at once across the whole platform. Sized to a single
+    # Celery worker started with --concurrency=4 so claimed work is never left waiting
+    # in the broker while marked running; raise it as you add workers.
+    bulk_global_concurrency: int = Field(default=4, ge=1)
     # Max parent jobs in a non-terminal state per workspace.
     bulk_max_active_jobs_per_workspace: int = Field(default=3, ge=1)
     # Delay between dispatcher self-requeues while work remains.
@@ -71,6 +73,10 @@ class Settings(BaseSettings):
     # Retry policy for failed child queries.
     bulk_max_attempts: int = Field(default=3, ge=1, le=10)
     bulk_retry_backoff_seconds: int = Field(default=30, ge=1)
+
+    # P10 pipeline drain, run once per parent after all children are terminal.
+    bulk_pipeline_batch_size: int = Field(default=500, ge=1)
+    bulk_pipeline_max_passes: int = Field(default=20, ge=1)
 
     @model_validator(mode="after")
     def validate_bulk_settings(self) -> "Settings":
