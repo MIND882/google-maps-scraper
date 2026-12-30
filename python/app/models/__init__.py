@@ -19,6 +19,11 @@ from app.models.enrichment import (
     VerificationEvent,
 )
 from app.models.job import ScrapeJobMetadata
+from app.models.monitoring import WORKER_STATE_RUNNING as WORKER_STATE_RUNNING
+from app.models.monitoring import (
+    ScrapeJobEvent,
+    ScrapeWorkerHeartbeat,
+)
 from app.models.raw import (
     DataRetentionPolicy,
     IngestionError,
@@ -60,7 +65,9 @@ __all__ = [
     "LeadScoreHistory",
     "RateLimit",
     "RawObservation",
+    "ScrapeJobEvent",
     "ScrapeJobMetadata",
+    "ScrapeWorkerHeartbeat",
     "TenantMixin",
     "TimestampMixin",
     "UUIDPrimaryKeyMixin",

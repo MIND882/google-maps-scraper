@@ -50,13 +50,17 @@ def _cfg() -> Config:
 
 
 def test_migration_chain_has_a_single_linear_head(capsys) -> None:
-    """0002 must extend 0001 rather than fork the revision history."""
+    """0002 extends 0001 and 0003 extends 0002: one linear chain, no forks."""
     from alembic.script import ScriptDirectory
 
     script = ScriptDirectory.from_config(_cfg())
     heads = script.get_heads()
-    assert heads == ["0002_bulk_scrape_jobs"]
+    assert heads == ["0003_scrape_job_monitoring"]
     assert script.get_revision("0002_bulk_scrape_jobs").down_revision == "0001_initial_schema"
+    assert (
+        script.get_revision("0003_scrape_job_monitoring").down_revision
+        == "0002_bulk_scrape_jobs"
+    )
 
 
 def test_alembic_offline_upgrade_includes_bulk_job_objects(capsys) -> None:

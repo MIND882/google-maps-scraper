@@ -3,6 +3,7 @@
 from celery import Celery
 
 from app.core.config import get_settings
+from app.monitoring.heartbeat import register_signals
 
 settings = get_settings()
 
@@ -12,6 +13,11 @@ celery_app = Celery(
     backend=settings.celery_result_backend,
     include=["app.workers.scrape_tasks", "app.workers.bulk_tasks"],
 )
+
+# Worker liveness is written from Celery signals: this project has no beat_schedule, and
+# workers recycle every worker_max_tasks_per_child tasks, so an in-process registry would
+# be destroyed on each recycle.
+register_signals()
 
 celery_app.conf.update(
     task_serializer="json",

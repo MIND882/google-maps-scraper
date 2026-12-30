@@ -51,6 +51,16 @@ class Settings(BaseSettings):
     # results instead of the consent interstitial for egress IPs in consent regions.
     browser_consent_cookie: str | None = None
 
+    # --- Live scraping monitoring (P13) -----------------------------------------
+    monitor_enabled: bool = True
+    # SSE tail poll interval and a hard cap so a stream cannot hold a threadpool slot forever.
+    monitor_sse_poll_seconds: float = Field(default=1.0, gt=0)
+    monitor_sse_max_seconds: int = Field(default=900, ge=1)
+    # A worker with no heartbeat within this window is reported stale (DB clock).
+    monitor_worker_stale_seconds: int = Field(default=90, ge=5)
+    # Events are append-only; retention bounds growth. 0 disables pruning.
+    monitor_event_retention_days: int = Field(default=14, ge=0)
+
     # --- Bulk keyword scraping (agency-scale) -----------------------------------
     # Submission limits are intentionally decoupled from execution concurrency:
     # raising the keyword ceiling never raises the number of live scrape sessions.

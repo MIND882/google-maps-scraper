@@ -45,6 +45,7 @@ from app.core.config import get_settings
 from app.core.db import get_session_factory
 from app.core.logging import get_logger
 from app.models.job import ScrapeJobMetadata
+from app.monitoring.events import emit_event
 from app.scraping.schemas import ScrapeJobSpec
 from app.workers.celery_app import celery_app
 from app.workers.pipeline import process_workspace_observations
@@ -142,6 +143,18 @@ def dispatch_parent(parent_id: str, workspace_id: str) -> dict[str, Any]:
         return {"parent_id": parent_id, "dispatched": 0, "error": str(exc)}
     finally:
         session.close()
+
+    if claimed:
+        # Dedupe on the exact child set, so a duplicate delivery of this pump does not
+        # publish the same batch twice.
+        emit_event(
+            workspace_id=wid,
+            event_type="dispatch_batch",
+            parent_job_id=pid,
+            message=f"dispatched {len(claimed)} queries",
+            data={"dispatched": len(claimed), "remaining_queued": remaining},
+            dedupe_key=",".join(str(child.id) for child in claimed)[:200],
+        )
 
     # Enqueue only after the claim transaction committed, otherwise a child task could
     # start before its row is visible as 'running' and lose its ownership claim.
@@ -242,6 +255,25 @@ def run_child_query(
         finalized = finalize_parent(session, parent_id=pid, workspace_id=wid)
         pending = has_queued_work(session, parent_id=pid, workspace_id=wid)
         session.commit()
+        emit_event(
+            workspace_id=wid,
+            event_type="query_requeued" if decision == "requeued" else "query_failed",
+            job_id=child.id,
+            parent_job_id=pid,
+            message=(
+                f"query requeued for attempt {attempt + 1}"
+                if decision == "requeued"
+                else f"query failed permanently after {attempt} attempts: {str(exc)[:200]}"
+            ),
+            data={
+                "attempt": attempt,
+                "decision": decision,
+                "error": str(exc)[:400],
+                "keyword": child.keyword,
+            },
+            level="warn" if decision == "requeued" else "error",
+            dedupe_key=f"{task_id}:{decision}",
+        )
         logger.warning(
             "bulk_child_failed",
             child_id=child_id,
@@ -312,6 +344,37 @@ def finalize_bulk_job(parent_id: str, workspace_id: str) -> dict[str, Any]:
         return {"parent_id": parent_id, "status": "error", "error": str(exc)}
     finally:
         session.close()
+
+    # The pipeline session is closed at this point, so read the parent row in its own
+    # short session; monitoring never reuses the caller's transaction.
+    parent_row = None
+    monitor_session = None
+    try:
+        monitor_session = get_session_factory()()
+        parent_row = load_parent(monitor_session, parent_id=pid, workspace_id=wid)
+    except Exception:  # noqa: BLE001 - monitoring only
+        parent_row = None
+    finally:
+        if monitor_session is not None:
+            monitor_session.close()
+    if parent_row is not None:
+        terminal = str(parent_row.status)
+        emit_event(
+            workspace_id=wid,
+            event_type="job_failed" if terminal == "failed" else "job_completed",
+            parent_job_id=pid,
+            message=f"bulk job {terminal}: {businesses} businesses collected",
+            data={
+                "status": terminal,
+                "businesses_collected": businesses,
+                "pipeline_passes": passes,
+                "total_keywords": int(getattr(parent_row, "total_keywords", 0) or 0),
+                "completed_count": int(getattr(parent_row, "completed_count", 0) or 0),
+                "failed_count": int(getattr(parent_row, "failed_count", 0) or 0),
+            },
+            level="error" if terminal == "failed" else "info",
+            dedupe_key=f"{parent_id}:pipeline_done",
+        )
 
     logger.info(
         "bulk_job_pipeline_completed",
