@@ -1,0 +1,80 @@
+# Build-context hygiene for python/Dockerfile.
+#
+# The image copies pyproject.toml, scripts/, alembic*/ and app/ explicitly, so everything that
+# is not one of those can be excluded without changing the build. Keeping the context small is
+# what makes `docker build` fast enough to run on every push.
+#
+# IMPORTANT: `docker/engine/` (the optional prebuilt Go binary) must NOT be ignored — the
+# Dockerfile copies it in a dedicated layer. Tests here assert that.
+
+# --- VCS / CI -----------------------------------------------------------------
+.git
+.gitignore
+.github
+*.orig
+*.rej
+
+# --- Python artefacts ---------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+.tox/
+.nox/
+venv/
+.venv/
+env/
+ENV/
+
+# --- Local environment and secrets -------------------------------------------
+# Never bake a developer .env into an image: compose files already inject the real values,
+# and a copied .env silently overrides defaults at runtime.
+.env
+.env.*
+*.pem
+*.key
+secrets/
+
+# --- Test-only material -------------------------------------------------------
+tests/
+testdata/
+*.db
+*.sqlite3
+
+# --- Scraping output ----------------------------------------------------------
+# Results files and engine work directories are runtime artefacts; a stray one in the context
+# (or a mounted volume) must never end up in an image layer.
+*.ndjson
+*.ndjson.gz
+*.csv
+*.jsonl
+results/
+output/
+logs/
+ms-playwright/
+.playwright/
+.playwright-mcp/
+browser-profiles/
+screenshots/
+
+# --- Editors / OS -------------------------------------------------------------
+.idea/
+.vscode/
+*.swp
+*.tmp
+.DS_Store
+Thumbs.db
+
+# --- Docs and repo scaffolding (not needed to run the service) ---------------
+docs/
+*.md
+!README.md
+docker-compose.override.yml

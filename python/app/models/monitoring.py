@@ -51,6 +51,12 @@ EVENT_JOB_COMPLETED = "job_completed"
 EVENT_JOB_FAILED = "job_failed"
 EVENT_PIPELINE_PASS = "pipeline_pass"
 
+# --- Go scraping engine (P15) -----------------------------------------------------------
+# One durable record per engine run: which binary, how long, how many businesses, and the
+# reason it stopped (ok / rate_limited / timeout / cancelled / crashed / fallback). The
+# dashboard reads this to answer "is the Go engine actually running?".
+EVENT_ENGINE_REPORTED = "engine_reported"
+
 ALL_EVENT_TYPES = (
     EVENT_JOB_CREATED,
     EVENT_TASK_RECEIVED,
@@ -64,6 +70,7 @@ ALL_EVENT_TYPES = (
     EVENT_JOB_COMPLETED,
     EVENT_JOB_FAILED,
     EVENT_PIPELINE_PASS,
+    EVENT_ENGINE_REPORTED,
 )
 
 WORKER_STATE_RUNNING = "running"
@@ -163,6 +170,7 @@ __all__ = [
     "ALL_EVENT_TYPES",
     "EVENT_BUSINESSES_COLLECTED",
     "EVENT_DISPATCH_BATCH",
+    "EVENT_ENGINE_REPORTED",
     "EVENT_JOB_COMPLETED",
     "EVENT_JOB_CREATED",
     "EVENT_JOB_FAILED",

@@ -43,6 +43,40 @@ services:
       CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-redis://redis:6379/1}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_JSON: ${LOG_JSON:-true}
+
+      # --- Go scraping engine (P15) -------------------------------------------------
+      # This service runs the API *and* the Celery worker (see RUNBOOK.md), which is where the
+      # engine is spawned, so the knobs belong here.
+      #
+      #   SCRAPE_ENGINE=auto    use the Go binary when the image has one, otherwise the Python
+      #                         ports — the safe default, and the reason the image builds
+      #                         successfully without a Go toolchain (Dockerfile "engine layer").
+      #   SCRAPE_ENGINE=go      fail loudly if the binary is missing or cannot answer -version.
+      #   SCRAPE_ENGINE=python  never touch the Go engine.
+      #
+      # Stage the binary before building: python/scripts/build_go_engine.sh
+      # Binary path, or a bare name resolved on PATH. Deliberately the same default the code
+      # uses: `environment:` here overrides the image's ENV, and /usr/local/bin is on PATH
+      # anyway, so pinning the absolute path in two places only creates a third thing to drift.
+      # Override it if you mount the binary somewhere else.
+      SCRAPE_ENGINE: ${SCRAPE_ENGINE:-auto}
+      GO_ENGINE_BINARY: ${GO_ENGINE_BINARY:-google-maps-scraper}
+      # One concurrent engine process by default. Each one is a Chromium-driven crawl of Google,
+      # so raising this multiplies the request rate — and 429s — exactly as fast.
+      GO_ENGINE_CONCURRENCY: ${GO_ENGINE_CONCURRENCY:-1}
+      GO_ENGINE_TIMEOUT_SECONDS: ${GO_ENGINE_TIMEOUT_SECONDS:-900}
+      GO_ENGINE_INACTIVITY_SECONDS: ${GO_ENGINE_INACTIVITY_SECONDS:-180}
+      GO_ENGINE_BATCH_SIZE: ${GO_ENGINE_BATCH_SIZE:-25}
+      # A crash may be retried through the Python ports; a rate limit never is, regardless of
+      # this setting — falling back on 429 would be rate-limit avoidance, not resilience.
+      GO_ENGINE_FALLBACK_TO_PYTHON: ${GO_ENGINE_FALLBACK_TO_PYTHON:-true}
+      # Empty means "inherit the image's browser install". The engine pins a different Chromium
+      # build than the Python scraper does; point this at a tree staged with
+      # `build_go_engine.sh --browsers` to keep the two apart.
+      GO_ENGINE_BROWSERS_PATH: ${GO_ENGINE_BROWSERS_PATH:-}
+      # runner.engine_env forces this per child process too; the image default covers manual runs
+      # of the binary (the engine reports usage to PostHog otherwise).
+      DISABLE_TELEMETRY: "1"
     ports:
       - "8000:8000"
     depends_on:

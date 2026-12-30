@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 
 class Address(BaseModel):
@@ -32,15 +32,59 @@ class Owner(BaseModel):
 
 
 class Review(BaseModel):
+    """One user review.
+
+    ``gmaps.Review`` leaves its first six fields untagged, so ``encoding/json`` marshals them
+    with their Go field names (``Name``, ``ProfilePicture``, ``Rating``, ``Description``,
+    ``Images``, ``When``) while every later field uses a snake_case tag. The Python port builds
+    these objects directly and never saw the PascalCase spelling, so validating Go-produced
+    JSON here silently produced empty reviews. The aliases accept both spellings.
+    """
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    name: str = Field(default="", validation_alias=AliasChoices("name", "Name"))
+    profile_picture: str = Field(
+        default="", validation_alias=AliasChoices("profile_picture", "ProfilePicture")
+    )
+    rating: int = Field(default=0, validation_alias=AliasChoices("rating", "Rating"))
+    description: str = Field(
+        default="", validation_alias=AliasChoices("description", "Description")
+    )
+    images: list[str] = Field(
+        default_factory=list, validation_alias=AliasChoices("images", "Images")
+    )
+    when: str = Field(default="", validation_alias=AliasChoices("when", "When"))
+    published_at: str | None = None
+
+
+class Image(BaseModel):
+    """``gmaps.Image``: a photo listed on the place page."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    title: str = ""
+    image: str = ""
+
+
+class Option(BaseModel):
+    """One ``About`` option as reported by Google's attribute panel."""
+
     model_config = ConfigDict(extra="ignore")
 
     name: str = ""
-    profile_picture: str = ""
-    rating: int = 0
-    description: str = ""
-    images: list[str] = Field(default_factory=list)
-    when: str = ""
-    published_at: str | None = None
+    enabled: bool = False
+    values: list[str] = Field(default_factory=list)
+
+
+class About(BaseModel):
+    """An attribute group (accessibility, offerings, …) from the About tab."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = ""
+    name: str = ""
+    options: list[Option] = Field(default_factory=list)
 
 
 class PlaceEntry(BaseModel):
@@ -80,6 +124,8 @@ class PlaceEntry(BaseModel):
     menu: LinkSource | None = None
     owner: Owner | None = None
     complete_address: Address = Field(default_factory=Address)
+    images: list[Image] = Field(default_factory=list)
+    about: list[About] = Field(default_factory=list)
     credit_cards_accepted: list[str] = Field(default_factory=list)
     user_reviews: list[Review] = Field(default_factory=list)
     user_reviews_extended: list[Review] = Field(default_factory=list)

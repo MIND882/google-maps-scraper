@@ -197,6 +197,112 @@ def _worker_dicts(db: Session, settings: Any) -> list[dict[str, Any]]:
     ]
 
 
+def _engine_state(settings: Any) -> dict[str, Any]:
+    """Go engine availability as this process can observe it — no database involved.
+
+    ``probe`` shells out to the binary once and caches the answer, so the dashboard poll costs
+    nothing after the first hit. The whole thing is wrapped: a missing or broken engine is
+    *reported*, and must never turn into a 500 on a monitoring endpoint.
+    """
+    try:
+        from app.scraping.goengine import binary as go_binary
+
+        probed = go_binary.probe(settings)
+        selected = go_binary.resolve_engine(settings)
+    except Exception as exc:  # noqa: BLE001 - monitoring reports, it never fails the caller
+        return {
+            "configured": getattr(settings, "scrape_engine", "unknown"),
+            "selected": "python",
+            "available": False,
+            "error": f"engine probe failed: {type(exc).__name__}: {str(exc)[:200]}",
+        }
+    return {
+        "configured": settings.scrape_engine,
+        "selected": selected,
+        "available": probed.available,
+        "binary": probed.path or "",
+        "version": probed.version,
+        "error": probed.error,
+        "timeout_seconds": settings.go_engine_timeout_seconds,
+        "concurrency": settings.go_engine_concurrency,
+        "fallback_to_python": settings.go_engine_fallback_to_python,
+    }
+
+
+@router.get("/monitor/engine")
+def monitor_engine(
+    workspace_id: uuid.UUID,
+    auth: AuthContext = Depends(get_auth_context),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> dict[str, Any]:
+    """Engine availability plus what the workers actually reported running it (P15).
+
+    Split out of ``/monitor/summary`` on purpose: the summary is polled every few seconds, while
+    these two aggregates only need refreshing when something finished. The availability half is
+    live (does the binary answer ``-version``); the run half is read from the durable event
+    stream, so it survives an API restart and needs no new table.
+    """
+    settings = _guard_enabled()
+    require_workspace_access(workspace_id, auth, db)
+    today = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+
+    # One grouped query for both dimensions instead of two round-trips: a status breakdown plus
+    # how many of those runs ended by handing the job to the Python engine.
+    status_rows = db.execute(
+        select(
+            ScrapeJobEvent.data["status"].as_string(),
+            ScrapeJobEvent.data["fallback"].as_string(),
+            func.count(),
+        )
+        .where(
+            ScrapeJobEvent.workspace_id == workspace_id,
+            ScrapeJobEvent.event_type == "engine_reported",
+            ScrapeJobEvent.created_at >= today,
+        )
+        .group_by(
+            ScrapeJobEvent.data["status"].as_string(),
+            ScrapeJobEvent.data["fallback"].as_string(),
+        )
+    ).all()
+    last = db.execute(
+        select(ScrapeJobEvent)
+        .where(
+            ScrapeJobEvent.workspace_id == workspace_id,
+            ScrapeJobEvent.event_type == "engine_reported",
+        )
+        .order_by(ScrapeJobEvent.seq.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+
+    runs: dict[str, int] = {}
+    fallbacks = 0
+    for key, fell_back, value in status_rows:
+        # Rows arrive as loosely typed objects (JSONB projections plus a COUNT), so the count is
+        # coerced through str: int(object) is a type error and int(None) is a crash.
+        count = int(str(value or 0))
+        name = str(key or "unknown")
+        runs[name] = runs.get(name, 0) + count
+        if str(fell_back or "").lower() == "true":
+            fallbacks += count
+    total = sum(runs.values())
+    return {
+        "workspace_id": str(workspace_id),
+        "generated_at": datetime.now(UTC).isoformat(),
+        "state": _engine_state(settings),
+        "runs_today": total,
+        "runs_by_status": runs,
+        # Anything Google refused to answer: 429/503/504, challenge pages, consent walls.
+        "throttled": sum(
+            count for status, count in runs.items() if status in {"rate_limited", "blocked"}
+        ),
+        "cancelled": runs.get("cancelled", 0),
+        "timeouts": runs.get("timeout", 0),
+        "crashed": runs.get("engine_crashed", 0) + runs.get("engine_error", 0),
+        "fallbacks": fallbacks,
+        "last_run": event_to_payload(last) if last is not None else None,
+    }
+
+
 # --------------------------------------------------------------------------------------
 # Snapshot endpoints
 # --------------------------------------------------------------------------------------
@@ -302,6 +408,9 @@ def monitor_summary(
         },
         "events_today": int(events_today),
         "stale_seconds": settings.monitor_worker_stale_seconds,
+        # Availability only: the run aggregates live on /monitor/engine, which the dashboard
+        # refreshes on a slower tick than this one.
+        "engine": _engine_state(settings),
     }
 
 

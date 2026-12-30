@@ -159,6 +159,7 @@ const DEFAULTS = [
   ["/api/v1/monitor/summary", () => ({ jobs: {}, queries: {}, workers: {}, businesses_collected: 0 })],
   ["/api/v1/monitor/jobs", () => []],
   ["/api/v1/monitor/workers", () => ({ workers: [], stale_seconds: 90 })],
+  ["/api/v1/monitor/engine", () => ({ runs_today: 0, runs_by_status: {}, state: null })],
 ];
 
 global.apiFetch = async (url, opts) => {
@@ -182,13 +183,14 @@ global.apiFetch = async (url, opts) => {
 
   try {
     // eslint-disable-next-line no-new-func
-    const run = new Function(source + "\n;return { renderJobs, renderSummary, renderWorkers, addFeedRow, seedFeed, openStream, setConn, showError, mon, esc, progressCell, clockOf };");
+    const run = new Function(source + "\n;return { renderJobs, renderSummary, renderWorkers, addFeedRow, seedFeed, openStream, setConn, showError, mon, esc, progressCell, clockOf, renderEngineState, renderEngine, loadEngine };");
     var api = run();
   } catch (err) {
     console.log(JSON.stringify({ loaded: false, error: String(err && err.message || err) }));
     return;
   }
-  const { renderJobs, renderSummary, renderWorkers, addFeedRow, setConn, showError, mon, esc, progressCell } = api;
+  const { renderJobs, renderSummary, renderWorkers, addFeedRow, setConn, showError, mon, esc,
+        progressCell, renderEngineState, renderEngine, loadEngine } = api;
   await settle();  // let the page's own boot sequence finish before driving it
 
   /* --- progress rendering: real percent vs indeterminate --------------------- */
@@ -371,6 +373,52 @@ global.apiFetch = async (url, opts) => {
   fetchQueue = [{ ticket: "tkt-4", expires_in: 300 }];
   await api.openStream();
   check("paused feed opens nothing", EventSourceStub.instances.length === 0);
+
+  /* --- P15: engine panel ------------------------------------------------------------- */
+  check("engine state exposes the live pill", typeof renderEngineState === "function");
+  renderEngineState({ selected: "go", available: true, configured: "go", version: "v1.2.3-deadbee",
+                      binary: "/usr/local/bin/google-maps-scraper", concurrency: 2,
+                      timeout_seconds: 900, fallback_to_python: true });
+  const engState = getEl("eng-state").textContent;
+  check("go engine named in the panel", engState.indexOf("Go") >= 0);
+  check("engine version shown", engState.indexOf("1.2.3") >= 0);
+  check("engine path shown", getEl("eng-detail").textContent.indexOf("google-maps-scraper") >= 0);
+  check("go availability drives the header chip", getEl("eng-pill").className.indexOf("pill-live") >= 0);
+
+  // Configured for Go but the binary is gone -> warning pill, not a green lie.
+  renderEngineState({ selected: "python", available: false, configured: "go", error: "binary not found" });
+  check("missing go engine is not shown as live", getEl("eng-pill").className.indexOf("pill-live") < 0);
+  check("missing go engine is warned", getEl("eng-pill").className.indexOf("pill-warn") >= 0);
+  check("probe failure reason reaches the panel", getEl("eng-state").textContent.indexOf("binary not found") >= 0);
+
+  // Run aggregates.
+  renderEngine({
+    runs_today: 14, throttled: 6, fallbacks: 2, timeouts: 1, crashed: 0,
+    runs_by_status: { ok: 5, rate_limited: 6, cancelled: 1, timeout: 1, engine_error: 1 },
+    last_run: { seq: 42, data: { status: "rate_limited", entries: 17, duration_ms: 61234,
+                                 exit_code: -15 }, message: "go engine rate_limited: 17 businesses" },
+    state: { selected: "go", available: true, configured: "go", version: "1.2.3",
+             binary: "/usr/bin/x", concurrency: 2, timeout_seconds: 900 },
+  });
+  check("runs today rendered", getEl("eng-runs").textContent === "14");
+  check("throttled runs rendered", String(getEl("eng-throttled").textContent).indexOf("6") === 0);
+  check("fallbacks rendered", getEl("eng-fallbacks").textContent === "2");
+  check("timeouts rendered", getEl("eng-timeouts").textContent === "1");
+  const lastDetail = getEl("eng-last").textContent;
+  check("last run status shown", lastDetail.indexOf("rate_limited") >= 0);
+  check("last run partial count shown", lastDetail.indexOf("17 businesses") >= 0);
+  check("last run exit code shown", lastDetail.indexOf("-15") >= 0);
+  renderEngine({ runs_today: 0, runs_by_status: {}, state: null });
+  check("empty engine panel shows zero runs", getEl("eng-runs").textContent === "0");
+
+  // loadEngine must swallow transport failures: an unavailable endpoint cannot break the page.
+  const engineFetchesBefore = fetches.length;
+  fetchQueue = [new Error("503 monitoring disabled")];
+  mon.ws = "11111111-1111-1111-1111-111111111111";
+  await loadEngine();
+  await flush();
+  check("engine load failure is swallowed", fetches.length > engineFetchesBefore);
+  check("engine load failure keeps the feed alive", mon.ws !== "");
 
   console.log(JSON.stringify({
     loaded: true,

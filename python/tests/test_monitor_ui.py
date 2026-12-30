@@ -105,12 +105,52 @@ def test_monitor_is_in_the_navigation_and_marked_active(page: tuple) -> None:
         "k-total", "k-running", "k-queued", "k-completed", "k-failed",
         "k-collected", "k-active", "k-qfailed", "k-workers",
         "jobs-body", "workers-body", "feed", "conn-pill", "conn-text", "mon-error",
+        # P15 engine panel
+        "eng-pill", "eng-pill-text", "eng-state", "eng-detail", "eng-last",
+        "eng-runs", "eng-throttled", "eng-fallbacks", "eng-timeouts",
     ],
 )
 def test_every_required_region_exists(page: tuple, element_id: str) -> None:
     """Requirement 4, checked against the markup the browser receives."""
     _client, html = page
     assert f'id="{element_id}"' in html
+
+
+def test_engine_panel_ships_empty_and_honest(page: tuple) -> None:
+    """No invented engine numbers, and a failure surface that can only come from the API."""
+    _client, html = page
+    card = html.split('<div class="eng-card">')[1].split(
+        '</div>\n\n    <div class="mon-cols">'
+    )[0]
+    for value in re.findall(r'id="eng-(?:runs|throttled|fallbacks|timeouts)">([^<]*)<', card):
+        assert value.strip() in {"", "—"}, value
+    assert "checking…" in card, "the panel must not claim an engine before the API answers"
+    assert "rate limit" in card.lower() and "fell back" in card.lower()
+
+
+def test_engine_panel_reads_only_fields_the_api_returns() -> None:
+    """Drift guard: the payload keys the script uses must exist on the engine state block."""
+    from app.api.v1.monitor import _engine_state
+    from app.core.config import get_settings
+
+    declared = set(_engine_state(get_settings()))
+    body = re.search(r"function renderEngineState\([\s\S]*?\n    \}", MONITOR_SCRIPT)
+    assert body, "renderEngineState must exist"
+    read = set(re.findall(r"state\.([a-z_]+)", body.group(0)))
+    assert read, "the panel must read the engine state"
+    assert read <= declared, f"script reads keys the API never sends: {sorted(read - declared)}"
+    # Two-way: the panel must keep telling the operator which engine is selected and whether the
+    # binary answered, so renaming those API fields has to break this test.
+    assert {"selected", "available", "configured"} <= read, sorted(read)
+    assert {"selected", "available", "configured", "version", "error"} <= declared, sorted(declared)
+
+
+def test_engine_panel_refreshes_on_a_slower_tick(page: tuple) -> None:
+    """Run aggregates only change when a scrape finishes; they must not ride the 5s poll."""
+    _client, html = page
+    assert "/api/v1/monitor/engine" in html
+    assert "setInterval(loadEngine" in html
+    assert "if (type === \"engine_reported\")" in html, "a finished run repaints the panel at once"
 
 
 def test_no_demo_values_ship_in_the_markup(page: tuple) -> None:

@@ -750,8 +750,10 @@ def settings_page() -> HTMLResponse:
 
 MONITOR_CSS = """
     <style>
-      .mon-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(148px, 1fr); }
-      .mon-kpi { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+      .mon-grid { display: grid; gap: 12px;
+                  grid-template-columns: repeat(auto-fit, minmax(148px, 1fr); }
+      .mon-kpi { background: var(--card); border: 1px solid var(--border);
+                  border-radius: 12px; padding: 14px; }
       .mon-kpi .metric-val { font-size: 24px; }
       .mon-head { display: flex; justify-content: space-between; align-items: center;
                   flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
@@ -769,16 +771,30 @@ MONITOR_CSS = """
       @media (max-width: 1000px) { .mon-cols { grid-template-columns: 1fr; } }
       .feed { max-height: 460px; overflow-y: auto; }
       .feed-row { display: flex; gap: 10px; padding: 6px 2px; border-bottom: 1px solid #f1f5f9; }
-      .feed-time { font-family: monospace; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+      .feed-time { font-family: monospace; font-size: 11.5px; color: var(--muted);
+                     white-space: nowrap; }
       .feed-type { font-size: 11.5px; font-weight: 700; white-space: nowrap; color: var(--navy); }
-      .feed-job { font-family: monospace; font-size: 11px; color: var(--muted); white-space: nowrap; }
+      .feed-job { font-family: monospace; font-size: 11px; color: var(--muted);
+                    white-space: nowrap; }
       .feed-msg { font-size: 12.5px; overflow-wrap: anywhere; }
       .lvl-error .feed-type { color: var(--danger); }
       .lvl-warn .feed-type { color: #92400e; }
-      .w-card { border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-bottom: 10px; }
+      .w-card { border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+                  margin-bottom: 10px; }
       .w-name { font-family: monospace; font-size: 12px; font-weight: 600; }
       .w-meta { color: var(--muted); font-size: 11.5px; margin-top: 4px; }
       .mon-note { color: var(--muted); font-size: 12px; margin-top: 8px; }
+      .eng-card { display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap;
+                  border: 1px solid var(--border); border-radius: 12px; padding: 14px;
+                  background: var(--card); margin-bottom: 16px; }
+      .eng-title { font-size: 13px; font-weight: 700; color: var(--navy); }
+      .eng-meta { font-family: monospace; font-size: 11.5px; color: var(--muted);
+                  overflow-wrap: anywhere; }
+      .eng-stats { display: flex; gap: 14px; flex-wrap: wrap; margin-left: auto; }
+      .eng-stat { text-align: right; }
+      .eng-stat b { display: block; font-size: 17px; }
+      .eng-stat span { font-size: 11px; color: var(--muted); text-transform: uppercase;
+                       letter-spacing: .04em; }
     </style>
 """
 
@@ -788,10 +804,15 @@ MONITOR_CONTENT = (
     <div class="mon-head">
       <div>
         <h1>Live Monitor</h1>
-        <p class="subtitle" style="margin:0;">Real-time scraping activity for the active workspace.</p>
+        <p class="subtitle" style="margin:0;">
+          Real-time scraping activity for the active workspace.
+        </p>
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-        <span class="pill" id="conn-pill"><span class="pill-dot"></span><span id="conn-text">connecting…</span></span>
+        <span class="pill" id="eng-pill"><span class="pill-dot"></span>
+          <span id="eng-pill-text">engine…</span></span>
+        <span class="pill" id="conn-pill"><span class="pill-dot"></span>
+          <span id="conn-text">connecting…</span></span>
         <button class="btn" id="pause-btn" type="button">Pause feed</button>
         <button class="btn" id="refresh-btn" type="button">Refresh now</button>
       </div>
@@ -800,28 +821,77 @@ MONITOR_CONTENT = (
     <div id="mon-error" class="banner-warn" style="display:none;"></div>
 
     <div class="mon-grid" id="kpi-grid">
-      <div class="mon-kpi"><div class="metric-label">Total jobs</div><div class="metric-val" id="k-total">—</div></div>
-      <div class="mon-kpi"><div class="metric-label">Running</div><div class="metric-val" id="k-running">—</div></div>
-      <div class="mon-kpi"><div class="metric-label">Queued</div><div class="metric-val" id="k-queued">—</div></div>
-      <div class="mon-kpi"><div class="metric-label">Completed</div><div class="metric-val" id="k-completed">—</div></div>
-      <div class="mon-kpi"><div class="metric-label">Failed</div><div class="metric-val" id="k-failed">—</div></div>
-      <div class="mon-kpi"><div class="metric-label">Businesses collected</div><div class="metric-val" id="k-collected">—</div></div>
-      <div class="mon-kpi"><div class="metric-label">Active queries</div><div class="metric-val" id="k-active">—</div></div>
-      <div class="mon-kpi"><div class="metric-label">Failed queries</div><div class="metric-val" id="k-qfailed">—</div></div>
-      <div class="mon-kpi"><div class="metric-label">Workers online</div><div class="metric-val" id="k-workers">—</div></div>
+      <div class="mon-kpi">
+        <div class="metric-label">Total jobs</div>
+        <div class="metric-val" id="k-total">—</div>
+      </div>
+      <div class="mon-kpi">
+        <div class="metric-label">Running</div>
+        <div class="metric-val" id="k-running">—</div>
+      </div>
+      <div class="mon-kpi">
+        <div class="metric-label">Queued</div>
+        <div class="metric-val" id="k-queued">—</div>
+      </div>
+      <div class="mon-kpi">
+        <div class="metric-label">Completed</div>
+        <div class="metric-val" id="k-completed">—</div>
+      </div>
+      <div class="mon-kpi">
+        <div class="metric-label">Failed</div>
+        <div class="metric-val" id="k-failed">—</div>
+      </div>
+      <div class="mon-kpi">
+        <div class="metric-label">Businesses collected</div>
+        <div class="metric-val" id="k-collected">—</div>
+      </div>
+      <div class="mon-kpi">
+        <div class="metric-label">Active queries</div>
+        <div class="metric-val" id="k-active">—</div>
+      </div>
+      <div class="mon-kpi">
+        <div class="metric-label">Failed queries</div>
+        <div class="metric-val" id="k-qfailed">—</div>
+      </div>
+      <div class="mon-kpi">
+        <div class="metric-label">Workers online</div>
+        <div class="metric-val" id="k-workers">—</div>
+      </div>
+    </div>
+
+    <div class="eng-card">
+      <div>
+        <div class="eng-title">Scraping engine
+          <span class="mon-note" id="engine-updated"
+                style="margin:0;font-weight:400;"></span>
+        </div>
+        <div id="eng-state" class="eng-meta">checking…</div>
+        <div id="eng-detail" class="eng-meta"></div>
+        <div id="eng-last" class="eng-meta"></div>
+      </div>
+      <div class="eng-stats">
+        <div class="eng-stat"><b id="eng-runs">—</b><span>runs today</span></div>
+        <div class="eng-stat"><b id="eng-throttled">—</b><span>rate limited</span></div>
+        <div class="eng-stat"><b id="eng-fallbacks">—</b><span>fell back</span></div>
+        <div class="eng-stat"><b id="eng-timeouts">—</b><span>timeouts</span></div>
+      </div>
     </div>
 
     <div class="mon-cols">
       <div>
         <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;
+               margin-bottom:10px;">
             <strong style="font-size:14px;">Scraping jobs</strong>
             <span class="mon-note" id="jobs-updated" style="margin:0;"></span>
           </div>
           <div class="table-scroll">
             <table>
-              <thead><tr><th>Job</th><th>Status</th><th style="min-width:190px;">Progress</th><th>Collected</th></tr></thead>
-              <tbody id="jobs-body"><tr><td colspan="4" class="empty">Loading jobs…</td></tr></tbody>
+              <thead><tr><th>Job</th><th>Status</th>
+                <th style="min-width:190px;">Progress</th><th>Collected</th></tr></thead>
+              <tbody id="jobs-body">
+                <tr><td colspan="4" class="empty">Loading jobs…</td></tr>
+              </tbody>
             </table>
           </div>
           <p class="mon-note">Progress is computed from completed and failed queries only. A
@@ -830,7 +900,8 @@ MONITOR_CONTENT = (
         </div>
 
         <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;
+               margin-bottom:10px;">
             <strong style="font-size:14px;">Workers</strong>
             <span class="mon-note" id="worker-note" style="margin:0;"></span>
           </div>
@@ -839,7 +910,8 @@ MONITOR_CONTENT = (
       </div>
 
       <div class="card">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;
+             margin-bottom:10px;">
           <strong style="font-size:14px;">Activity</strong>
           <span class="mon-note" id="feed-count" style="margin:0;"></span>
         </div>
@@ -856,14 +928,14 @@ MONITOR_SCRIPT = """
     const MONITOR_EVENTS = [
       "job_created", "task_received", "dispatch_batch", "request_started", "request_completed",
       "observations_saved", "businesses_collected", "query_requeued", "query_failed",
-      "job_completed", "job_failed", "pipeline_pass",
+      "job_completed", "job_failed", "pipeline_pass", "engine_reported",
       "ready", "done", "renew", "stream_error", "snapshot",
     ];
     const FEED_LIMIT = 200;
     const mon = {
       es: null, ws: "", lastSeq: 0, seen: new Set(), paused: false,
       opening: false, pending: false,
-      attempts: 0, timer: null, closedReason: "", ticketExpiresAt: 0,
+      attempts: 0, timer: null, closedReason: "", ticketExpiresAt: 0, engineRuns: 0,
     };
 
     function esc(value) {
@@ -919,6 +991,70 @@ MONITOR_SCRIPT = """
       setText("k-workers", (workers.online || 0) + " / " + (workers.total || 0));
     }
 
+    function renderEngineState(state) {
+      // Availability comes free with the summary poll; no extra endpoint on the fast tick.
+      if (!state) { setText("eng-state", "engine status unavailable"); return; }
+      const pill = document.getElementById("eng-state");
+      const selected = state.selected === "go" ? "Go engine" : "Python engine";
+      const bits = [];
+      if (state.selected === "go" && state.available) {
+        bits.push("running Google Maps searches as a subprocess");
+      } else if (state.selected === "python") {
+        bits.push(state.configured === "go"
+          ? "configured for Go, but running Python" : "using the in-process ports");
+      }
+      if (state.version) bits.push("v" + String(state.version).replace(/^v/, ""));
+      if (state.error) bits.push(state.error);
+      pill.className = "eng-meta";
+      pill.textContent = selected + " · " + (state.available ? "available" : "not available") +
+        (bits.length ? " — " + bits.join(" · ") : "");
+      const detail = document.getElementById("eng-detail");
+      if (detail) {
+        detail.textContent = state.binary
+          ? state.binary + " · concurrency " + (state.concurrency ?? 1) +
+            " · timeout " + (state.timeout_seconds ?? 0) + "s"
+          : "SCRAPE_ENGINE=" + (state.configured || "auto");
+      }
+      // A deployment configured for Go that silently fell back to Python is exactly the case the
+      // operator must see, so the chip is driven by the config/availability pair, not just by
+      // which engine was selected.
+      const chip = document.getElementById("eng-pill");
+      const wantedGo = state.configured === "go" || state.selected === "go";
+      if (chip) {
+        chip.className = "pill " + (wantedGo && state.available && state.selected === "go"
+          ? "pill-live" : wantedGo ? "pill-warn" : "");
+        setText("eng-pill-text", state.selected === "go"
+          ? (state.available ? "go engine live" : "go engine missing")
+          : wantedGo ? "python fallback" : "python engine");
+      }
+    }
+
+    function renderEngine(body) {
+      const runs = body.runs_by_status || {};
+      setText("eng-runs", body.runs_today);
+      const throttled = (body.throttled || 0) +
+        (body.crashed ? " (" + body.crashed + " err)" : "");
+      setText("eng-throttled", throttled);
+      setText("eng-fallbacks", body.fallbacks);
+      setText("eng-timeouts", body.timeouts);
+      const last = body.last_run;
+      if (last) {
+        const data = last.data || {};
+        // A separate line from eng-detail (which shows the binary/config), because renderEngine
+        // and renderEngineState refresh on different ticks and must not overwrite each other.
+        const lastLine = document.getElementById("eng-last");
+        if (lastLine) {
+          lastLine.textContent = "last run: " + (data.status || last.message || "") +
+            " · " + (data.entries || 0) + " businesses · " + (data.duration_ms || 0) + "ms" +
+            (data.exit_code === null || data.exit_code === undefined
+              ? "" : " · exit " + data.exit_code);
+        }
+      }
+      renderEngineState(body.state);
+      setText("engine-updated", "updated " + new Date().toLocaleTimeString([], { hour12: false }));
+      return runs;
+    }
+
     function progressCell(row) {
       const status = row.status || "";
       const cls = status === "completed" ? "badge-ok"
@@ -936,13 +1072,16 @@ MONITOR_SCRIPT = """
           (moving ? '<div class="bar-fill bar-indeterminate"></div>' : "") +
           '</div><span style="min-width:44px;text-align:right;color:var(--muted);">' +
           (moving ? "working" : "—") + "</span></div>" +
-          (row.reason ? '<div class="mon-note" style="margin-top:2px;">' + esc(row.reason) + "</div>" : "");
+          (row.reason
+            ? '<div class="mon-note" style="margin-top:2px;">' + esc(row.reason) + "</div>"
+            : "");
       }
       const counts = (row.total ? (row.completed + row.failed) + " / " + row.total : "") ||
         (row.collected ? row.collected + " records" : "");
       return '<td><span class="badge ' + cls + '">' + esc(status) + "</span></td>" +
         "<td>" + bar + (counts ? '<div class="mon-note" style="margin-top:0;">' + esc(counts) +
-        ((row.kind === "bulk" && row.requests_planned) ? " · " + row.requests_planned + " requests planned" : "") +
+        ((row.kind === "bulk" && row.requests_planned)
+          ? " · " + row.requests_planned + " requests planned" : "") +
         "</div>" : "") + "</td>" +
         "<td>" + (row.collected || 0) + "</td>";
     }
@@ -950,7 +1089,8 @@ MONITOR_SCRIPT = """
     function renderJobs(rows) {
       const body = document.getElementById("jobs-body");
       if (!rows || !rows.length) {
-        body.innerHTML = '<tr><td colspan="4" class="empty">No scraping jobs in this workspace yet. ' +
+        body.innerHTML = '<tr><td colspan="4" class="empty">' +
+          'No scraping jobs in this workspace yet. ' +
           'Start one in <a href="/scraping">Find Businesses</a>.</td></tr>';
         return;
       }
@@ -965,7 +1105,8 @@ MONITOR_SCRIPT = """
     function renderWorkers(rows, staleSeconds) {
       const host = document.getElementById("workers-body");
       if (!rows || !rows.length) {
-        host.innerHTML = '<div class="empty">No worker has reported a heartbeat yet. They appear as ' +
+        host.innerHTML = '<div class="empty">' +
+          'No worker has reported a heartbeat yet. They appear as ' +
           'soon as Celery picks up its first scraping task.</div>';
         setText("worker-note", "");
         return;
@@ -973,9 +1114,11 @@ MONITOR_SCRIPT = """
       const live = rows.filter(w => w.live).length;
       setText("worker-note", live + " online · stale after " + (staleSeconds || 90) + "s");
       host.innerHTML = rows.map(w =>
-        '<div class="w-card"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+        '<div class="w-card"><div style="display:flex;justify-content:space-between;' +
+        'gap:8px;flex-wrap:wrap;">' +
         '<span class="w-name">' + esc(w.worker_id) + "</span>" +
-        '<span class="pill ' + (w.live ? "pill-live" : "pill-off") + '"><span class="pill-dot"></span>' +
+        '<span class="pill ' + (w.live ? "pill-live" : "pill-off") + '">' +
+        '<span class="pill-dot"></span>' +
         esc(w.label || (w.live ? "online" : "offline")) + "</span></div>" +
         '<div class="w-meta">' + esc(w.state || "unknown") + " · " + esc(w.queue || "—") +
         " · concurrency " + esc(w.concurrency === null ? "—" : w.concurrency) +
@@ -994,7 +1137,8 @@ MONITOR_SCRIPT = """
       const feed = document.getElementById("feed");
       const placeholder = feed.querySelector(".empty");
       if (placeholder) placeholder.remove();
-      const level = payload.level === "error" ? "error" : payload.level === "warn" ? "warn" : "info";
+      const level = payload.level === "error" ? "error"
+        : payload.level === "warn" ? "warn" : "info";
       const row = document.createElement("div");
       row.className = "feed-row lvl-" + level;
       const data = payload.data || {};
@@ -1034,9 +1178,26 @@ MONITOR_SCRIPT = """
         renderSummary(summary);
         renderJobs(jobs);
         renderWorkers(workers.workers, workers.stale_seconds);
+        renderEngineState(summary.engine);
+        // Run aggregates ride on a slower tick (loadEngine) — the fast one only refreshes them
+        // when nothing has been counted yet, so a fresh page fill still shows them quickly.
+        if (!mon.engineRuns) loadEngine();
         if (!quiet) showError("");
       } catch (err) {
         if (!quiet) showError("Could not load monitoring data: " + err.message);
+      }
+    }
+
+    async function loadEngine() {
+      if (!mon.ws) return;
+      try {
+        const resp = await apiFetch("/api/v1/monitor/engine?workspace_id=" + mon.ws);
+        if (!resp.ok) return;  // engine panel is informational; never fail the page over it
+        const body = await resp.json();
+        mon.engineRuns = body.runs_today || 0;
+        renderEngine(body);
+      } catch (_) {
+        /* the next tick retries */
       }
     }
 
@@ -1074,8 +1235,18 @@ MONITOR_SCRIPT = """
           let payload;
           try { payload = JSON.parse(raw.data); } catch (_) { return; }
           mon.attempts = 0;
-          if (type === "done") { mon.closedReason = "complete"; setConn("offline", "job finished"); es.close(); return; }
-          if (type === "renew") { setConn("reconnecting", "renewing…"); es.close(); openStream(); return; }
+          if (type === "done") {
+            mon.closedReason = "complete";
+            setConn("offline", "job finished");
+            es.close();
+            return;
+          }
+          if (type === "renew") {
+            setConn("reconnecting", "renewing…");
+            es.close();
+            openStream();
+            return;
+          }
           if (type === "stream_error") {
             setConn("offline", "stream error");
             showError("Live stream failed: " + (payload.message || payload.detail || "read error"));
@@ -1093,6 +1264,13 @@ MONITOR_SCRIPT = """
           if (type === "job_completed" || type === "job_failed" || type === "businesses_collected"
               || type === "observations_saved" || type === "query_failed") {
             loadSnapshot({ quiet: true });  // counters come from the DB, not from the frame
+          }
+          if (type === "engine_reported") {
+            // The frame already carries the whole run summary, so paint it immediately and let
+            // the next tick reconcile it with the persisted aggregates.
+            renderEngine({ runs_today: mon.engineRuns + 1, last_run: payload,
+                           runs_by_status: {}, state: null });
+            loadEngine();
           }
         });
       });
@@ -1124,6 +1302,9 @@ MONITOR_SCRIPT = """
     function startSnapshotPolling() {
       setInterval(() => loadSnapshot({ quiet: true }), 5000);
       // A ticket outliving the stream is the common failure: refresh ahead of expiry.
+      // Engine run aggregates only change when a scrape finishes, so they earn a slower tick
+      // than the job/worker snapshot.
+      setInterval(loadEngine, 15000);
       setInterval(() => {
         if (!mon.es || mon.paused) return;
         if (Date.now() < mon.ticketExpiresAt) return;
@@ -1138,7 +1319,8 @@ MONITOR_SCRIPT = """
       mon.ws = getWorkspaceId();
       if (!mon.ws) {
         document.getElementById("jobs-body").innerHTML =
-          '<tr><td colspan="4" class="empty">Create or select a workspace in Settings first.</td></tr>';
+          '<tr><td colspan="4" class="empty">' +
+          'Create or select a workspace in Settings first.</td></tr>';
         setConn("offline", "no workspace");
         return;
       }
@@ -1146,7 +1328,8 @@ MONITOR_SCRIPT = """
         mon.ws = e.target.value;
         mon.lastSeq = 0; mon.seen = new Set(); mon.closedReason = "";
         if (mon.es) { mon.es.close(); mon.es = null; }
-        document.getElementById("feed").innerHTML = '<div class="empty">Waiting for activity…</div>';
+        document.getElementById("feed").innerHTML =
+          '<div class="empty">Waiting for activity…</div>';
         loadSnapshot();
         openStream();
       });

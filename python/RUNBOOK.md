@@ -325,6 +325,88 @@ scraping job**: the development sandbox has no PostgreSQL server and no Docker. 
 are the outstanding verification, and "live monitoring works" should not be considered claimed
 until they pass on a real host.
 
+## 2d. Go Scraping Engine (P15) — Deploy & Verify
+
+The platform can ask Google for places two ways: the Python ports (`app/scraping/`, the default)
+or the repository's Go binary as a subprocess. `SCRAPE_ENGINE=auto` — the shipped default — uses the
+Go engine only when a binary is present **and** answers `-version`, so nothing about the current
+deployment changes until you stage one. Design, semantics and the honest verification boundary are
+in `docs/go-scraping-engine.md`; the source findings that shaped it are in `docs/go-engine-audit.md`.
+
+### Deploy
+
+The image builds fine without the engine (the layer branches on the file). To include it:
+
+```bash
+# from the repository root — needs Go >= 1.26 or Docker, not both
+python/scripts/build_go_engine.sh                 # local go build, else docker build --target builder
+python/scripts/build_go_engine.sh --check         # what is staged, and its version string
+python/scripts/build_go_engine.sh --browsers      # also extract the engine's own Chromium tree
+cd python && docker compose build && docker compose up -d
+docker compose exec api python ./scripts/go_engine_preflight.py   # can this host run it?
+```
+
+Then decide the mode and restart:
+
+```bash
+# in .env / compose environment
+SCRAPE_ENGINE=auto          # Go if the probe succeeds, Python otherwise (safe)
+SCRAPE_ENGINE=go            # require Go: a missing binary fails the job instead of hiding it
+GO_ENGINE_CONCURRENCY=1     # each unit is another Chromium crawl of Google; this is the 429 lever
+GO_ENGINE_FALLBACK_TO_PYTHON=true   # crashes only — a detected 429 NEVER retries elsewhere
+docker compose up -d && docker compose exec -d api celery -A app.workers.celery_app \
+  worker --loglevel=info -Q scraping --concurrency=2
+```
+
+`GET /api/v1/monitor/engine` reports availability plus today's runs by outcome, and `/monitor`
+shows it in the engine card (the header chip turns amber when Go is configured but Python is
+actually running — that mismatch is the failure mode most likely to go unnoticed).
+
+### Verify with a real job (required before trusting it)
+
+Nothing in the automated suite proves the Go binary works: this repository's CI sandbox has no Go
+toolchain and no egress to Google, so the binary was never compiled or run there. Verification is a
+host-with-network task:
+
+```bash
+WS=<workspace id>
+curl -s -H "Authorization: Bearer $TOK" \
+  "http://localhost:8000/api/v1/monitor/engine?workspace_id=$WS" | python -m json.tool
+# submit one keyword, then watch:
+docker logs -f "$(docker compose ps -q api)" 2>&1 | grep -E "go_engine|engine_reported"
+```
+
+Check, in order:
+
+1. `state.available` is `true` and `state.version` is the version you built.
+2. After the job: one `engine_reported` event per run with `status="ok"`, a plausible
+   `duration_ms`, and `exit_code=0`.
+3. `runs_today` rises and `businesses_collected` on the job matches
+   `SELECT count(*) FROM raw_observations WHERE source_job_id = '<job id>'`.
+4. `search_shape` says `keyword` for a plain search and `grid` for a bbox sweep — a grid run is
+   many Google requests and you want to see that before it happens at 3am.
+5. Compare the same keyword through `SCRAPE_ENGINE=python`: if the Go run collects fewer places,
+   raise `GO_ENGINE_DEPTH_FLOOR`; if Google starts answering 429, lower `GO_ENGINE_CONCURRENCY` —
+   do **not** "fix" it by adding retries.
+
+### Troubleshooting
+
+| Symptom | Cause | Action |
+|---|---|---|
+| `go engine reported unavailable` | binary missing or `GO_ENGINE_BINARY` wrong | `build_go_engine.sh --check`, then `go_engine_preflight.py`; or set `SCRAPE_ENGINE=python` |
+| `engine exited … no output captured` | wrong architecture / missing shared libraries | run the binary by hand once; the image is `python:3.12-slim` (Debian trixie era) |
+| Browser Mode fails, HTTP modes work | Chromium tree is the Python Playwright build, not the engine's pinned `120.0.6099.28` | stage a separate tree with `--browsers` and set `GO_ENGINE_BROWSERS_PATH` |
+| `rate_limited` runs in the engine card | Google is throttling | lower `GO_ENGINE_CONCURRENCY`, space out submissions; partial results are already persisted, and the job is failed rather than retried elsewhere on purpose |
+| `engine_crashed` + fallback events | engine binary is stale vs the site | acceptable short term; the Python ports are slower but classified |
+| Telemetry requests leave the host | you ran the binary by hand without the env var | always `DISABLE_TELEMETRY=1` (the driver sets it; the image sets it; manual runs do not) |
+
+### Status
+
+Implemented and gated: 88 tests across `tests/test_go_engine_{command,protocol,runner,tasks,preflight}.py`,
+the emulator (`tests/support/fake_go_engine.py`) exercising every failure mode as a real
+subprocess, plus monitor API/UI coverage. **Not verified:** a compiled binary, a live Google run, or
+a cross-engine 429 comparison — see §12 of `docs/go-scraping-engine.md`.
+
 ## 3. Backup & Recovery (Never Delete Volumes in Production)
 
 ```bash

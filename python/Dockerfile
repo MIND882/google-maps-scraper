@@ -62,6 +62,45 @@ RUN apt-get update \
 # when app code changes).
 COPY alembic.ini ./alembic.ini
 COPY alembic ./alembic
+
+# ---------------------------------------------------------------------------
+# Optional Go scraping engine (P15).
+#
+# The platform runs `google-maps-scraper` as a subprocess, so the binary has to live in this
+# image. It is NOT committed to git — `python/scripts/build_go_engine.sh` stages it into
+# `docker/engine/` before the build, from a Go toolchain or from the repository's own builder
+# stage. Copying the *directory* (rather than the file) means the build succeeds whether or not
+# the binary was staged: an image without the engine is a valid deployment, because
+# SCRAPE_ENGINE=auto falls back to the Python ports.
+#
+# GO_ENGINE_BINARY is pinned even when absent: a missing binary then produces one clear
+# "engine reported unavailable" failure instead of a confusing PATH search at 3am.
+# ---------------------------------------------------------------------------
+COPY docker/engine /opt/go-engine-in
+RUN set -eu; \
+    if [ -f /opt/go-engine-in/google-maps-scraper ]; then \
+        install -m 0755 /opt/go-engine-in/google-maps-scraper /usr/local/bin/google-maps-scraper; \
+        if [ -f /opt/go-engine-in/google-maps-scraper.provenance ]; then \
+            install -Dm 0644 /opt/go-engine-in/google-maps-scraper.provenance \
+                /usr/local/share/google-maps-scraper/provenance; \
+        fi; \
+        echo "go engine: staged"; \
+    else \
+        echo "go engine: not staged — SCRAPE_ENGINE=auto will use the Python engine"; \
+    fi; \
+    if [ -d /opt/go-engine-in/browsers ]; then \
+        mkdir -p /opt/go-engine && cp -a /opt/go-engine-in/browsers /opt/go-engine/browsers; \
+        chmod -R a+rX /opt/go-engine; \
+        echo "go engine browsers: staged"; \
+    else \
+        echo "go engine browsers: not staged (run build_go_engine.sh --browsers)"; \
+    fi
+ENV GO_ENGINE_BINARY=/usr/local/bin/google-maps-scraper \
+    DISABLE_TELEMETRY=1
+# Reports what the image actually contains without ever failing the build for an absent engine:
+# a deployment that does not use the Go engine must still build.
+RUN python ./scripts/go_engine_preflight.py --image || true
+
 COPY app ./app
 
 # Fail the build if the browser cannot actually launch and render, so an image where

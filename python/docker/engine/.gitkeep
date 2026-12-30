@@ -1,0 +1,3 @@
+# Placeholder so `COPY docker/engine` in ../Dockerfile always resolves.
+# The real prebuilt binary lands here by ../scripts/build_go_engine.sh and is
+# intentionally NOT ignored by ../../.dockerignore.

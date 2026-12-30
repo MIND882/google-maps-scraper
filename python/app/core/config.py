@@ -108,6 +108,51 @@ class Settings(BaseSettings):
     bulk_pipeline_batch_size: int = Field(default=500, ge=1)
     bulk_pipeline_max_passes: int = Field(default=20, ge=1)
 
+    # --- Go scraping engine (P15) ------------------------------------------------
+    # Which engine performs the Google Maps requests. "go" runs the repository's Go
+    # binary as a subprocess per job; "python" keeps the HTTPX/Playwright ports;
+    # "auto" prefers the Go engine and falls back to Python when it is not installed,
+    # so a checkout without Go still scrapes exactly as before.
+    scrape_engine: str = Field(default="auto", pattern="^(auto|go|python)$")
+    # Name (looked up on PATH, then the image's install locations) or absolute path.
+    go_engine_binary: str = "google-maps-scraper"
+    # Hard wall clock for one job. The Go side has -exit-on-inactivity for stalls; this
+    # is the ceiling that survives a hung browser, and it kills the whole process group.
+    go_engine_timeout_seconds: int = Field(default=900, ge=5, le=14_400)
+    # Grace between SIGTERM and SIGKILL for the engine's Chromium children.
+    go_engine_grace_seconds: int = Field(default=20, ge=1, le=300)
+    # In-process Go concurrency (-c). Cross-job concurrency stays with Celery.
+    go_engine_concurrency: int = Field(default=1, ge=1, le=16)
+    # -depth when the caller did not ask for a specific scroll depth.
+    go_engine_depth_floor: int = Field(default=10, ge=1, le=100)
+    # -exit-on-inactivity: the engine exits itself when nothing progresses for this long.
+    go_engine_inactivity_seconds: int = Field(default=180, ge=0, le=3600)
+    # Results per streaming batch handed to ingestion (and to the live event counters).
+    go_engine_batch_size: int = Field(default=25, ge=1, le=1000)
+    # How often a running Go job re-reads its own row to honour a bulk cancellation. Longer
+    # than the results poll on purpose: this is the only monitoring-shaped query the engine
+    # path adds to the hot loop, and it must stay negligible.
+    go_engine_cancel_poll_seconds: int = Field(default=15, ge=1, le=300)
+    # Tail/poll interval for the results file and the cancellation check.
+    go_engine_poll_seconds: float = Field(default=0.5, gt=0, le=10)
+    # Browser capacity tunables (0 = leave the Go defaults alone).
+    go_engine_browser_pool_size: int = Field(default=0, ge=0, le=64)
+    go_engine_pages_per_browser: int = Field(default=1, ge=0, le=32)
+    go_engine_disable_page_reuse: bool = False
+    # Extra CLI arguments, appended verbatim. Reserved for operational overrides;
+    # -dsn/-web/-proxies are refused by the command builder.
+    go_engine_extra_args: str = ""
+    # Only set these to point the engine at a non-default Playwright install.
+    go_engine_browsers_path: str = ""
+    go_engine_driver_path: str = ""
+    # Availability cache: a worker must not exec the binary for every keyword.
+    go_engine_probe_ttl_seconds: int = Field(default=300, ge=0, le=86_400)
+    go_engine_probe_timeout_seconds: int = Field(default=15, ge=1, le=120)
+    # When the Go run fails for a non-throttling reason, fall back to the Python port
+    # inside the same job attempt instead of failing it. Never on a rate limit: retrying
+    # a throttled egress IP through a second engine is rate-limit avoidance.
+    go_engine_fallback_to_python: bool = True
+
     def consent_cookie_dict(self) -> dict[str, object] | None:
         """Parse ``BROWSER_CONSENT_COOKIE`` ("NAME=VALUE") into Playwright storage state."""
         raw = (self.browser_consent_cookie or "").strip()

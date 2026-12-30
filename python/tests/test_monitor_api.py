@@ -72,6 +72,8 @@ class FakeSession:
         workers: list[Any] | None = None,
         parent_rows: list[Any] | None = None,
         single_rows: list[Any] | None = None,
+        engine_rows: list[Any] | None = None,
+        engine_last: Any = None,
         raise_on_events: bool = False,
     ) -> None:
         self.member = member
@@ -81,6 +83,8 @@ class FakeSession:
         self.workers = workers or []
         self.parent_rows = parent_rows or []
         self.single_rows = single_rows or []
+        self.engine_rows = engine_rows or []
+        self.engine_last = engine_last
         self.raise_on_events = raise_on_events
         self.parent_status = [("running", 2), ("completed", 5), ("failed", 1)]
         self.single_status = [("queued", 1), ("completed", 3)]
@@ -128,6 +132,15 @@ class FakeSession:
             if self.raise_on_events:
                 raise RuntimeError("connection to server at postgres failed")
             self.event_reads += 1
+            # P15 engine aggregates are also reads of the events table, so they must be matched
+            # before a stream page. The event type is a bind parameter, never SQL text.
+            if "engine_reported" in params.values():
+                if "group by" in low:
+                    return _Result(pairs=self.engine_rows)
+                return _Result(
+                    one_or_none=self.engine_last,
+                    rows=[self.engine_last] if self.engine_last is not None else [],
+                )
             if "count(*)" in low:
                 return _Result(one=self.events_today)
             if "max(" in low:
@@ -721,3 +734,129 @@ def test_stream_is_replayable_after_a_second_reconnect(
         ).text
         seen += [int(line[4:]) for line in body.splitlines() if line.startswith("id: ")]
     assert seen == [1, 2, 3, 4, 5, 6]
+
+
+# --------------------------------------------------------------------------------------
+# P15: Go engine status
+# --------------------------------------------------------------------------------------
+
+
+class _StubProbe:
+    """Stands in for the binary availability check so the test is about the API, not the host."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        self.available = kwargs.get("available", True)
+        self.path = kwargs.get("path", "/usr/local/bin/google-maps-scraper")
+        self.version = kwargs.get("version", "v1.2.3-abc1234")
+        self.error = kwargs.get("error", "")
+
+
+def _stub_engine(monkeypatch: pytest.MonkeyPatch, **probe: Any) -> None:
+    from app.scraping.goengine import binary as go_binary
+
+    monkeypatch.setattr(go_binary, "probe", lambda settings, force=False: _StubProbe(**probe))
+    monkeypatch.setattr(
+        go_binary,
+        "resolve_engine",
+        lambda settings, force=False: "go" if probe.get("available", True) else "python",
+    )
+
+
+def test_summary_reports_which_engine_this_deployment_will_use(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_engine(monkeypatch)
+    resp = _client(FakeSession()).get(f"/api/v1/monitor/summary?workspace_id={WS}", headers=auth())
+    engine = resp.json()["engine"]
+
+    assert engine["selected"] == "go"
+    assert engine["available"] is True
+    assert engine["version"] == "v1.2.3-abc1234"
+    assert engine["binary"] == "/usr/local/bin/google-maps-scraper"
+    # The summary carries availability only; run aggregates live on their own endpoint so this
+    # fast-polled endpoint stays free of extra queries.
+    assert "runs_today" not in engine
+
+
+def test_summary_still_answers_when_the_probe_explodes(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.scraping.goengine import binary as go_binary
+
+    def explode(settings: Any, force: bool = False) -> Any:
+        raise RuntimeError("binary hung")
+
+    monkeypatch.setattr(go_binary, "probe", explode)
+    resp = _client(FakeSession()).get(f"/api/v1/monitor/summary?workspace_id={WS}", headers=auth())
+
+    assert resp.status_code == 200
+    engine = resp.json()["engine"]
+    assert engine["available"] is False
+    assert engine["selected"] == "python"
+    assert "engine probe failed" in engine["error"]
+
+
+def test_engine_endpoint_counts_reported_runs_by_outcome() -> None:
+    last = event(900, event_type="engine_reported")
+    session = FakeSession(
+        # (status, fallback flag, count) exactly as the grouped query returns them
+        engine_rows=[("ok", "true", 3), ("rate_limited", "false", 2), ("cancelled", None, 1)],
+        engine_last=last,
+    )
+    resp = _client(session).get(f"/api/v1/monitor/engine?workspace_id={WS}", headers=auth())
+    body = resp.json()
+
+    assert resp.status_code == 200
+    assert body["runs_today"] == 6
+    assert body["runs_by_status"] == {"ok": 3, "rate_limited": 2, "cancelled": 1}
+    assert body["throttled"] == 2
+    assert body["cancelled"] == 1
+    assert body["fallbacks"] == 3
+    assert body["timeouts"] == 0
+    assert body["last_run"]["seq"] == 900
+    # last_run reuses the exact SSE wire form ("type", not "event_type"), so the dashboard can
+    # feed it through the same renderer as the live stream.
+    assert body["last_run"]["type"] == "engine_reported"
+    assert body["last_run"]["data"] == {"n": 900}
+    assert body["state"]["selected"] in {"go", "python"}
+
+
+def test_engine_endpoint_is_empty_but_valid_when_no_run_reported() -> None:
+    body = (
+        _client(FakeSession())
+        .get(f"/api/v1/monitor/engine?workspace_id={WS}", headers=auth())
+        .json()
+    )
+    assert body["runs_today"] == 0
+    assert body["runs_by_status"] == {}
+    assert body["last_run"] is None
+
+
+def test_anonymous_engine_request_is_rejected() -> None:
+    resp = _client(FakeSession()).get(f"/api/v1/monitor/engine?workspace_id={WS}")
+    assert resp.status_code == 401
+
+
+def test_non_member_engine_request_is_denied() -> None:
+    resp = _client(FakeSession(member=None)).get(
+        f"/api/v1/monitor/engine?workspace_id={WS}", headers=auth()
+    )
+    assert resp.status_code == 403
+
+
+def test_disabled_monitoring_hides_the_engine_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(get_settings(), "monitor_enabled", False)
+    resp = _client(FakeSession()).get(f"/api/v1/monitor/engine?workspace_id={WS}", headers=auth())
+    assert resp.status_code == 503
+    assert "MONITOR_ENABLED" in resp.json()["detail"]
+
+
+def test_engine_reads_are_scoped_to_the_workspace() -> None:
+    session = FakeSession(engine_rows=[("ok", None, 1)])
+    _client(session).get(f"/api/v1/monitor/engine?workspace_id={WS}", headers=auth())
+    engine_calls = [
+        " ".join(text.lower().split())
+        for text, params in session.calls
+        if "engine_reported" in params.values()
+    ]
+    assert len(engine_calls) == 2, "one grouped tally and one last-run read"
+    for text in engine_calls:
+        assert "scrape_job_events.workspace_id = " in text
