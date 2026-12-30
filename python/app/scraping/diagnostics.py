@@ -45,18 +45,38 @@ _CAPTCHA_MARKERS = (
 _FEED_MARKERS = ("role=\"feed\"", "div[role=feed]")
 
 
+# Google answers with these when it is throttling us rather than when anything about our
+# parsing is wrong. 429 is the observed live case; 503 is its sibling under load.
+RATE_LIMIT_STATUSES = (429, 503, 504)
+
+# Kinds that mean "Google did not answer with content", i.e. external conditions an
+# operator must act on. Never to be reported as a passing extraction.
+ATTENTION_KINDS = frozenset({"consent", "blocked", "rate_limited", "empty_page"})
+
+
 @dataclass(frozen=True)
 class PageState:
     """What the browser was actually served."""
 
-    kind: str  # consent | blocked | app_shell | results | empty_page | unknown
+    kind: str  # rate_limited | consent | blocked | app_shell | results | empty_page | unknown
     evidence: tuple[str, ...] = ()
     url: str = ""
     title: str = ""
+    status: int | None = None
 
     @property
     def needs_attention(self) -> bool:
-        return self.kind in ("consent", "blocked", "empty_page")
+        return self.kind in ATTENTION_KINDS
+
+    @property
+    def is_rate_limited(self) -> bool:
+        """Whether Google throttled or challenged us, whichever evidence proved it.
+
+        ``blocked`` counts: Google's CAPTCHA/``Sorry`` page *is* its automated-query
+        response, and it can arrive with HTTP 200. Callers that must distinguish the
+        transport answer from the challenge page read ``kind`` / ``status`` directly.
+        """
+        return self.kind in ("rate_limited", "blocked") or self.status in RATE_LIMIT_STATUSES
 
 
 def _lower(haystack: str) -> str:
@@ -83,31 +103,58 @@ def detect_captcha(url: str = "", html: str = "") -> bool:
     return bool(_hits(html, _CAPTCHA_MARKERS))
 
 
-def classify_page(url: str = "", title: str = "", html: str = "") -> PageState:
-    """Order matters: a block page contains no result markup by design."""
+def is_rate_limit_status(status: int | None) -> bool:
+    return status is not None and int(status) in RATE_LIMIT_STATUSES
+
+
+def classify_page(
+    url: str = "", title: str = "", html: str = "", status: int | None = None
+) -> PageState:
+    """Order matters, and the transport answer outranks the markup heuristics.
+
+    1. an HTTP 429/503/504 *is* rate limiting even when the body looks like anything else;
+    2. then CAPTCHA/``Sorry`` block markup, then the consent interstitial — both of those
+       legitimately contain no results markup and would otherwise be misread as layout
+       drift, which is exactly what made the previous diagnosis ambiguous;
+    3. only then the content-page heuristics.
+    """
+    if status is not None and int(status) in RATE_LIMIT_STATUSES:
+        code = int(status)
+        evidence = [f"HTTP {code}"]
+        if "sorry" in _lower(url):
+            evidence.append("/sorry/ in url")
+        if _hits(title, ("sorry",)):
+            evidence.append(f"title {title!r}")
+        return PageState("rate_limited", tuple(evidence), url, title, code)
+
     if detect_captcha(url=url, html=html):
         evidence = _hits(html, _CAPTCHA_MARKERS) or ["url"]
-        return PageState("blocked", tuple(evidence), url, title)
+        return PageState("blocked", tuple(evidence), url, title, status)
 
     if detect_consent(url=url, html=html):
         evidence = _hits(html, _CONSENT_MARKERS) or ["consent host in url"]
-        return PageState("consent", tuple(evidence), url, title)
+        return PageState("consent", tuple(evidence), url, title, status)
+
+    if status is not None and int(status) >= 400:
+        # Any other error status still means "Google did not give us content" — report it
+        # rather than falling through to `unknown`.
+        return PageState("http_error", (f"HTTP {int(status)}",), url, title, int(status))
 
     stripped = (html or "").strip()
     if len(stripped) < 200:
-        return PageState("empty_page", (f"html length {len(stripped)}",), url, title)
+        return PageState("empty_page", (f"html length {len(stripped)}",), url, title, status)
 
     if any(marker in stripped for marker in _FEED_MARKERS):
-        return PageState("results", ("feed element present",), url, title)
+        return PageState("results", ("feed element present",), url, title, status)
 
     if "APP_INITIALIZATION_STATE" in stripped:
         # Real Maps app shell, but no rendered feed: either the SPA had not finished
         # painting (timing) or Google changed the result markup (layout drift).
         return PageState(
-            "app_shell", ("APP_INITIALIZATION_STATE present, no role=feed",), url, title
+            "app_shell", ("APP_INITIALIZATION_STATE present, no role=feed",), url, title, status
         )
 
-    return PageState("unknown", ("no feed markup and no app state",), url, title)
+    return PageState("unknown", ("no feed markup and no app state",), url, title, status)
 
 
 _PLACE_HREF = re.compile(r"/maps/place/[^\"'\s]+")
@@ -135,10 +182,24 @@ def describe(state: PageState) -> str:
             f"{state.url.split('?')[0]}; needs a CONSENT_COOKIE (SOCS/CONSENT) or the "
             "consent form clicked"
         )
+    if state.kind == "rate_limited":
+        code = state.status if state.status is not None else "429"
+        return (
+            f"Google rate-limited the request (HTTP {code}) — this is an external condition, "
+            "NOT a parsing or provisioning failure: lower scrape concurrency, throttle "
+            "submission rate, and retry later. Extraction cannot be reported as working "
+            "while Google answers 429."
+        )
+    if state.kind == "http_error":
+        return (
+            f"Google answered HTTP {state.status} with no usable content — an external "
+            "error, not a parser failure"
+        )
     if state.kind == "blocked":
         return (
-            "Google blocked the request (CAPTCHA / unusual traffic) — reduce concurrency, "
-            "rotate egress IP or proxy, and back off"
+            "Google served a CAPTCHA / unusual-traffic page — the request was challenged, "
+            "not answered. Reduce concurrency, add backoff between runs, and lower "
+            "BULK_GLOBAL_CONCURRENCY / BULK_WORKSPACE_CONCURRENCY"
         )
     if state.kind == "app_shell":
         return (

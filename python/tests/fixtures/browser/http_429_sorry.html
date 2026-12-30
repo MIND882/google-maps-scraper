@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<!-- Representative Google "Sorry..." throttling page, as returned with HTTP 429.
+     Synthetic fixture modelled on Google's documented automated-query block response
+     (title "Sorry...", /sorry/ index form, iframed CAPTCHA) — not a live capture.
+     Used to prove the classifier reports rate_limited/blocked rather than `unknown`. -->
+<html lang="en">
+<head><title>Sorry...</title></head>
+<body>
+  <form action="/sorry/index" method="get">
+    <h1>We're sorry...</h1>
+    <p>... but your computer or network may be sending automated queries. To protect our
+       users, we can't process your request right now.</p>
+    <div>Enable cookies and reload this page to continue.</div>
+    <input type="hidden" name="authuser" value="0">
+  </form>
+  <div class="g-recaptcha" data-sitekey="example"></div>
+  <table class="rc-table">
+    <tr><td class="rc-image-canvas"><iframe title="No CAPTCHA is not a robot"></iframe></td></tr>
+  </table>
+  <p>See https://support.google.com/answer/66625 for more details.</p>
+</body>
+</html>

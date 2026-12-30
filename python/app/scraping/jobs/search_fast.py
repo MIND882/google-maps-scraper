@@ -2,6 +2,8 @@
 
 import httpx
 
+from app.scraping.diagnostics import is_rate_limit_status
+from app.scraping.errors import GoogleRateLimitedError
 from app.scraping.grid import haversine_meters
 from app.scraping.parsers.search_parser import parse_search_results
 from app.scraping.schemas import PlaceEntry, ScrapeJobSpec
@@ -76,6 +78,10 @@ def run_fast_search(
             params=params,
             headers=headers,
         )
+        # Name throttling explicitly before the generic raise. Subclasses httpx
+        # .HTTPStatusError, so existing handlers are unaffected. No retry is attempted.
+        if is_rate_limit_status(resp.status_code):
+            raise GoogleRateLimitedError(resp, keyword=spec.keyword)
         resp.raise_for_status()
         entries = parse_search_results(resp.content, search_query=spec.keyword)
     finally:

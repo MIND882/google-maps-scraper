@@ -75,7 +75,7 @@ STATE_PROBE_JS = """
 """
 
 
-def probe(page: Any, label: str, out_dir: Path) -> dict[str, Any]:
+def probe(page: Any, label: str, out_dir: Path, status: int | None = None) -> dict[str, Any]:
     html = page.content()
     (out_dir / f"{label}.html").write_text(html, encoding="utf-8")
     try:
@@ -85,7 +85,7 @@ def probe(page: Any, label: str, out_dir: Path) -> dict[str, Any]:
 
     from app.scraping.diagnostics import classify_page, describe, summarize_html
 
-    state = classify_page(page.url, page.title(), html)
+    state = classify_page(page.url, page.title(), html, status)
     selector_counts = {}
     for selector in SELECTOR_BATTERY:
         try:
@@ -98,6 +98,8 @@ def probe(page: Any, label: str, out_dir: Path) -> dict[str, Any]:
         "final_url": page.url,
         "title": page.title(),
         "page_kind": state.kind,
+        "http_status": state.status,
+        "rate_limited": state.is_rate_limited,
         "verdict": describe(state),
         "html_summary": summarize_html(html),
         "selector_counts": selector_counts,
@@ -179,12 +181,13 @@ def main() -> int:
                 )
                 print(f"main document: HTTP {main_response.status} {main_response.url[:120]}")
 
-            report = probe(page, "at_domcontentloaded", out_dir)
+            goto_status = getattr(main_response, "status", None) if main_response else None
+            report = probe(page, "at_domcontentloaded", out_dir, goto_status)
 
             # Give the SPA time to paint, then re-probe: the difference between these two
             # captures IS the timing hypothesis, measured instead of argued.
             page.wait_for_timeout(8000)
-            report_late = probe(page, "after_8s_wait", out_dir)
+            report_late = probe(page, "after_8s_wait", out_dir, goto_status)
 
             (out_dir / "report.json").write_text(
                 json.dumps(

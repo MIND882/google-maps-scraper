@@ -65,6 +65,7 @@ class SearchOutcome:
     title: str = ""
     consent_clicked: bool = False
     scrolled_passes: int = 0
+    http_status: int | None = None
 
     @property
     def explanation(self) -> str:
@@ -131,17 +132,36 @@ def discover_place_links_detailed(
     seen: set[str] = set()
     links: list[str] = []
     outcome = SearchOutcome(final_url=url)
+    http_status: int | None = None
 
     with sync_playwright() as p:
         browser = launch_chromium(p.chromium, headless=headless)
         context = new_browser_context(browser, lang=spec.lang)
         try:
             page = context.new_page()
-            page.goto(url, wait_until="domcontentloaded", timeout=spec.timeout_seconds * 1000)
+            response = page.goto(
+                url, wait_until="domcontentloaded", timeout=spec.timeout_seconds * 1000
+            )
+            # Playwright reports the main-document status; None on some redirects.
+            http_status = getattr(response, "status", None) if response is not None else None
+            outcome.http_status = http_status
+
+            # A throttled answer can never yield results, so it is raised before any
+            # waiting: reporting "0 links" here would be a false diagnosis.
+            early = classify_html(page.url, page.title(), "", http_status)
+            if early.kind == "rate_limited":
+                raise BrowserUnavailableError(
+                    f"Google rate-limited the search request: {early.evidence}",
+                    cause="blocked_by_google",
+                    hint=(
+                        "external throttling, not a code fault: lower "
+                        "BULK_GLOBAL_CONCURRENCY / BULK_WORKSPACE_CONCURRENCY and retry later"
+                    ),
+                )
 
             if not _wait_for_feed(page, feed_timeout_ms):
                 html = page.content()
-                state = classify_html(page.url, page.title(), html)
+                state = classify_html(page.url, page.title(), html, http_status)
                 if state.kind == "consent":
                     # Go does this too: dismiss the interstitial, then wait again.
                     outcome.consent_clicked = bool(page.evaluate(REJECT_CONSENT_JS))
@@ -150,13 +170,19 @@ def discover_place_links_detailed(
                     except Exception:  # noqa: BLE001
                         pass
                     _wait_for_feed(page, feed_timeout_ms)
-                elif state.kind == "blocked":
+                elif state.kind in ("blocked", "http_error", "rate_limited"):
+                    # Same external family, different evidence: a challenged page can
+                    # arrive with HTTP 200, and an error status can arrive with no markup.
                     raise BrowserUnavailableError(
-                        f"Google blocked the search request: {state.evidence}",
+                        f"Google refused the search request ({state.kind}): {state.evidence}",
                         cause="blocked_by_google",
-                        hint="lower concurrency, back off, or route through a proxy",
+                        hint=(
+                            "external rate limiting, not a code fault: lower "
+                            "BULK_GLOBAL_CONCURRENCY / BULK_WORKSPACE_CONCURRENCY, "
+                            "add backoff between runs, and retry later"
+                        ),
                     )
-                outcome.state = classify_html(page.url, page.title(), page.content())
+                outcome.state = classify_html(page.url, page.title(), page.content(), http_status)
 
             # Scroll the feed, stopping when a pass yields nothing new.
             previous_total = -1
@@ -182,7 +208,7 @@ def discover_place_links_detailed(
             outcome.final_url = page.url
             outcome.summary = summarize_html(html)
             if outcome.state is None:
-                outcome.state = classify_html(outcome.final_url, outcome.title, html)
+                outcome.state = classify_html(outcome.final_url, outcome.title, html, http_status)
         finally:
             context.close()
             browser.close()

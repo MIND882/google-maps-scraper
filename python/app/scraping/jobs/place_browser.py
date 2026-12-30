@@ -57,19 +57,39 @@ class BrowserPageUnavailableError(RuntimeError):
         self.url = url
 
 
-def _classify(page) -> str:  # noqa: ANN001 - Playwright Page
+def _classify(page, status: int | None = None) -> str:  # noqa: ANN001 - Playwright Page
     """Classify the rendered page; raise when it is not a content page at all."""
     try:
         html = page.content()
     except Exception:  # noqa: BLE001 - diagnostics must never mask the real error
         html = ""
-    state = classify_page(url=page.url, title=page.title(), html=html)
+    try:
+        url, title = page.url, page.title()
+    except Exception:  # noqa: BLE001 - a detached frame must not mask the scrape error
+        url, title = "", ""
+    state = classify_page(url=url, title=title, html=html, status=status)
+    if state.kind == "rate_limited":
+        raise BrowserPageUnavailableError(
+            f"Google rate-limited the request (HTTP {state.status}): {describe(state)}",
+            kind=state.kind,
+            url=url,
+        )
+    if state.kind == "http_error":
+        raise BrowserPageUnavailableError(
+            f"Google answered HTTP {state.status} instead of a place: {describe(state)}",
+            kind=state.kind,
+            url=url,
+        )
     if state.kind == "blocked":
-        raise BrowserPageUnavailableError(f"Google blocked this request: {describe(state)}",
-                                          kind=state.kind, url=page.url)
+        raise BrowserPageUnavailableError(
+            f"Google blocked this request: {describe(state)}", kind=state.kind, url=url
+        )
     if state.kind == "consent":
-        raise BrowserPageUnavailableError(f"Consent interstitial intercepted the request: "
-                                          f"{describe(state)}", kind=state.kind, url=page.url)
+        raise BrowserPageUnavailableError(
+            f"Consent interstitial intercepted the request: {describe(state)}",
+            kind=state.kind,
+            url=url,
+        )
     return state.kind
 
 
@@ -112,6 +132,7 @@ def extract_place_from_page(
 
     wait_ms = min(max(timeout_seconds, 1), 20) * 1000
     payload: str | None = None
+    http_status: int | None = None
 
     with sync_playwright() as p:
         browser = launch_chromium(p.chromium, headless=headless)
@@ -119,8 +140,11 @@ def extract_place_from_page(
         try:
             page = context.new_page()
             for attempt in range(max(1, attempts)):
-                page.goto(place_url, wait_until="domcontentloaded", timeout=timeout_seconds * 1000)
-                _classify(page)
+                response = page.goto(
+                    place_url, wait_until="domcontentloaded", timeout=timeout_seconds * 1000
+                )
+                http_status = getattr(response, "status", None) if response is not None else None
+                _classify(page, http_status)
                 payload = _read_payload(page, wait_ms)
                 if payload:
                     break
