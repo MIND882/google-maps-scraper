@@ -1,6 +1,7 @@
 """SQLAlchemy 2.0 ORM models for the Business Lead Intelligence Platform."""
 
 from app.models.base import Base, TenantMixin, TimestampMixin, UUIDPrimaryKeyMixin
+from app.models.bulk_job import BULK_JOB_STATUSES, BulkScrapeJob
 from app.models.business import (
     Business,
     BusinessFieldValue,
@@ -41,7 +42,9 @@ __all__ = [
     "APIKey",
     "AdminSession",
     "AppConfig",
+    "BULK_JOB_STATUSES",
     "Base",
+    "BulkScrapeJob",
     "Business",
     "BusinessFieldValue",
     "BusinessIdentity",

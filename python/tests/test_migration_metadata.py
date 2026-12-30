@@ -1,4 +1,4 @@
-"""Offline migration SQL verification for Alembic 0001_initial_schema (P1)."""
+"""Offline migration SQL verification for Alembic 0001 + 0002 (P1, P12)."""
 
 from pathlib import Path
 
@@ -41,3 +41,49 @@ def test_alembic_offline_downgrade_sql_drops_trigger_and_tables(capsys) -> None:
     assert "DROP TRIGGER IF EXISTS trg_raw_observations_immutable_payload" in sql
     assert "DROP TABLE raw_observations" in sql
     assert "DROP TABLE workspaces" in sql
+
+
+def _cfg() -> Config:
+    cfg = Config(str(PYTHON_ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(PYTHON_ROOT / "alembic"))
+    return cfg
+
+
+def test_migration_chain_has_a_single_linear_head(capsys) -> None:
+    """0002 must extend 0001 rather than fork the revision history."""
+    from alembic.script import ScriptDirectory
+
+    script = ScriptDirectory.from_config(_cfg())
+    heads = script.get_heads()
+    assert heads == ["0002_bulk_scrape_jobs"]
+    assert script.get_revision("0002_bulk_scrape_jobs").down_revision == "0001_initial_schema"
+
+
+def test_alembic_offline_upgrade_includes_bulk_job_objects(capsys) -> None:
+    command.upgrade(_cfg(), "head", sql=True)
+    sql = capsys.readouterr().out
+
+    assert "CREATE TABLE bulk_scrape_jobs" in sql
+    assert "ck_bulk_jobs_status" in sql
+    assert "CREATE INDEX ix_bulk_jobs_active" in sql
+    assert "ALTER TABLE scrape_job_metadata ADD COLUMN parent_id" in sql
+    assert "ALTER TABLE scrape_job_metadata ADD COLUMN max_attempts" in sql
+    assert "CREATE INDEX ix_sjm_claimable" in sql
+    assert "CREATE INDEX ix_sjm_retry_due" in sql
+    assert "FOREIGN KEY(parent_id) REFERENCES bulk_scrape_jobs" in sql
+    # Additive only: the initial schema objects must still be created unchanged.
+    assert "CREATE TABLE scrape_job_metadata" in sql
+    assert "CREATE UNIQUE INDEX uq_scrape_job_metadata_celery" in sql
+
+
+def test_alembic_offline_downgrade_of_bulk_revision_is_clean(capsys) -> None:
+    command.downgrade(_cfg(), "0002_bulk_scrape_jobs:0001_initial_schema", sql=True)
+    sql = capsys.readouterr().out
+
+    assert "DROP TABLE bulk_scrape_jobs" in sql
+    assert "ALTER TABLE scrape_job_metadata DROP COLUMN parent_id" in sql
+    assert "DROP INDEX ix_sjm_claimable" in sql
+    assert "DROP CONSTRAINT fk_sjm_parent_bulk_job" in sql
+    # Downgrading P12 must never touch the pre-existing schema.
+    assert "DROP TABLE scrape_job_metadata" not in sql
+    assert "DROP TABLE businesses" not in sql

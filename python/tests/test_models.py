@@ -13,6 +13,7 @@ EXPECTED_TABLES = {
     "app_config",
     "rate_limits",
     "scrape_job_metadata",
+    "bulk_scrape_jobs",
     "businesses",
     "business_identities",
     "business_merges",
@@ -39,6 +40,7 @@ def test_new_tables_use_uuid_primary_keys() -> None:
     uuid_pk_tables = [
         "workspaces",
         "scrape_job_metadata",
+        "bulk_scrape_jobs",
         "businesses",
         "business_identities",
         "business_merges",
@@ -92,6 +94,7 @@ def test_partial_and_expression_indexes_present() -> None:
 def test_workspace_foreign_keys_on_tenant_tables() -> None:
     tenant_tables = [
         "scrape_job_metadata",
+        "bulk_scrape_jobs",
         "businesses",
         "business_identities",
         "business_merges",

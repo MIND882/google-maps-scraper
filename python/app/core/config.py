@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -34,6 +34,59 @@ class Settings(BaseSettings):
     # None = preserve raw observations permanently by default.
     # Configured per-workspace policies will be implemented in later phases.
     raw_retention_days: int | None = Field(default=None, ge=1)
+
+    # --- Bulk keyword scraping (agency-scale) -----------------------------------
+    # Submission limits are intentionally decoupled from execution concurrency:
+    # raising the keyword ceiling never raises the number of live scrape sessions.
+
+    # Keywords accepted per parent job (default target: 1,000).
+    bulk_max_keywords_per_job: int = Field(default=1_000, ge=1)
+    # Absolute ceiling, even if a workspace override asks for more (target: 5,000+).
+    bulk_hard_max_keywords_per_job: int = Field(default=5_000, ge=1)
+    # Per-keyword length guard (Google Maps queries longer than this are useless).
+    bulk_max_keyword_length: int = Field(default=200, ge=1, le=1_000)
+    # Upload guards (DoS protection while parsing pasted text / TXT / CSV files).
+    bulk_max_upload_lines: int = Field(default=20_000, ge=1)
+    bulk_max_upload_bytes: int = Field(default=2 * 1024 * 1024, ge=1)
+    # Keywords allowed per workspace per rolling hour (uses the rate_limits table).
+    bulk_keywords_per_hour_per_workspace: int = Field(default=2_000, ge=1)
+    # Total HTTP/browser requests per job (keywords x grid cells, requirement 12).
+    bulk_max_requests_per_job: int = Field(default=50_000, ge=1)
+
+    # --- Execution concurrency & fairness --------------------------------------
+    # Children claimed and dispatched per dispatcher iteration.
+    bulk_query_batch_size: int = Field(default=20, ge=1, le=500)
+    # Max child queries running at once for a single workspace.
+    bulk_workspace_concurrency: int = Field(default=2, ge=1)
+    # Max child queries running at once across the whole platform.
+    bulk_global_concurrency: int = Field(default=8, ge=1)
+    # Max parent jobs in a non-terminal state per workspace.
+    bulk_max_active_jobs_per_workspace: int = Field(default=3, ge=1)
+    # Delay between dispatcher self-requeues while work remains.
+    bulk_dispatch_countdown_seconds: int = Field(default=5, ge=1)
+    # Soft timeout applied to one child query.
+    bulk_child_timeout_seconds: int = Field(default=300, ge=10)
+    # Running children older than this are considered abandoned and re-queued.
+    bulk_stale_claim_seconds: int = Field(default=900, ge=30)
+    # Retry policy for failed child queries.
+    bulk_max_attempts: int = Field(default=3, ge=1, le=10)
+    bulk_retry_backoff_seconds: int = Field(default=30, ge=1)
+
+    @model_validator(mode="after")
+    def validate_bulk_settings(self) -> "Settings":
+        if self.bulk_hard_max_keywords_per_job < self.bulk_max_keywords_per_job:
+            raise ValueError(
+                "BULK_HARD_MAX_KEYWORDS_PER_JOB must be >= BULK_MAX_KEYWORDS_PER_JOB"
+            )
+        if self.bulk_global_concurrency < self.bulk_workspace_concurrency:
+            raise ValueError(
+                "BULK_GLOBAL_CONCURRENCY must be >= BULK_WORKSPACE_CONCURRENCY"
+            )
+        if self.bulk_stale_claim_seconds <= self.bulk_child_timeout_seconds:
+            raise ValueError(
+                "BULK_STALE_CLAIM_SECONDS must be greater than BULK_CHILD_TIMEOUT_SECONDS"
+            )
+        return self
 
 
 @lru_cache
